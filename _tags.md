@@ -205,6 +205,7 @@ updated: "2026-11-25"
 - [[巡逻保安AI — FSM与行为树的机制差异与选型]] — 「按规模选范式」：4 状态用 FSM（零框架代码），行为涨到 8~10 个且有组合需求才换 BT
 - [[行为树工程实现 — 黑板、RUNNING 中断与节点生命周期]] — 框架基类设计：消息方法必须 virtual（子类重声明会静默隐藏）、运行时程序集不得引用 UnityEditor
 - [[伤害系统设计 — 接口驱动与职责分层]] — 投递层/协议层/受体层三层切分：子弹只认 `IDamageable`；`Health` 纯数值 + 事件外抛；死亡幂等（`OnDied` 至多一次）与阵营归属
+- [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] — Manager 管实例/层级/页面栈、Ctrl 泛型单例发指令、View 只管开关；`ViewLevel` 三档 ↔ Canvas 三子层
 
 ### 序列化
 - [[Unity 序列化机制]] — Unity 序列化器范围/限制、6.6 原生 Dictionary 序列化
@@ -336,6 +337,9 @@ updated: "2026-11-25"
 - [[UGUI布局系统与强制刷新]] — LayoutGroup 动态加子项不刷新的解法
 - [[TMP Text 零分配更新]] — TMP SetText 零分配更新文本
 - [[UGUI 图集原理与合批]] — 图集共享纹理免切换、Mask vs RectMask2D、动静分离
+
+### UI 框架
+- [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] — 三层分工 + ViewLevel 三档 ↔ Canvas 三子层 + 页面栈语义；`RuntimeInitializeOnLoadMethod` 时机与首场景错位（Editor 能跑、打包 NRE）+ 六个实战坑
 
 ### Canvas
 - [[UGUI Canvas 渲染模式与屏幕适配]] — Overlay / Screen Space-Camera / World Space 渲染时机与 Event Camera 坑

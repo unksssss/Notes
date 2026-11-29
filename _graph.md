@@ -253,6 +253,11 @@ TF-IDF weighted (rare tags + content overlap score higher):
 | [[Unity 消息方法的虚方法隐藏 — override 与 new]] | [[伤害系统设计 — 接口驱动与职责分层]] | related |
 | [[unity-inputsystem详解]] | [[Unity 消息方法的虚方法隐藏 — override 与 new]] | related |
 | [[伤害系统设计 — 接口驱动与职责分层]] | [[Unity 消息方法的虚方法隐藏 — override 与 new]] | related |
+| [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] | [[UI-逻辑-数据分层与事件驱动]] | related |
+| [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] | [[单例模式与静态类选型]] | related |
+| [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] | [[UnityEngine.Object 判空与销毁机制]] | related |
+| [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] | [[MonoBehaviour生命周期与SetActive的坑]] | related |
+| [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] | [[Unity 工程骨架搭建 — 四场景流程、Resources 预制体组织与素材包管线适配]] | related |
 
 ## Clusters
 

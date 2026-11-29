@@ -121,10 +121,11 @@ updated: "2026-11-23"
 | [[第三人称相机控制 — LateUpdate 跟随与世界空间旋转相乘]] | 第三人称相机骨架（PlayerCamera 承担 yaw / Main Camera 子节点承担 pitch）+ 四个真实坑：**`cameraTransform.rotation *= Quaternion.Euler(-dy,0,0)` 乘的是世界 X 轴**，玩家转身后上下看变成 roll（正解 `localRotation` 或绕 `transform.right`）；pitch 无 clamp 到 ±90° 画面倒转；枢轴取 `transform.position`（脚底）致视线贴地；跟随必须 `LateUpdate`（读本帧最终位置）+ `SmoothDamp` 阻尼（否则 `CharacterController` 贴地修正传导成抖动）。另含 Input System 鼠标增量不该乘 dt、`CursorLockMode.Locked` 必设、`SphereCast` 相机碰撞收线（2026-11-23 `Empty` 实战） |
 | [[Unity 消息方法的虚方法隐藏 — override 与 new]] | Unity 消息方法（Awake/OnEnable/Start/Update…）**不参与 C# 虚调用链**，引擎按**方法名**反射派发到「最派生实现」→ 子类写 `private void Awake()` 会**隐藏**基类 `protected virtual Awake`，基类逻辑静默不执行（只有 `CS0114` 警告，极易当噪音）。含隐藏 vs 覆盖的派发机制对照表、三个真实现场（`Player.Awake` 隐藏 `RoleBase.Awake` 致 Health 兜底失效 / `Player.Update` 隐藏 `RoleBase.Update` / 为什么 `override` 解决「能不能调到」但不解决「时机对不对」）、正解（`protected override` + `base.`、「非虚消息 + 虚钩子」模板方法、`OnEnable` 优于 `Awake` 做兜底）（2026-11-25 `Empty` 实战） |
 
-### ui（12）
+### ui（13）
 
 | File | Summary |
 | --- | --- |
+| [[UI 框架搭建 — Manager-Ctrl-View 三层与页面栈]] | 手写 UI 框架三层分工（`UIViewManager` 管实例/层级/页面栈、`UIBaseCtrl<T>` 泛型单例发指令、`UIBaseView` 只管开关与 `OnFind`）+ `ViewLevel` 三档对应 Canvas 三个子层（互斥只发生在同层）+ `Parameter` 传参对象 + 页面栈 `AddPage`/`HideLastView`/`BackPage` 语义；★ 启动时机：`RuntimeInitializeOnLoadMethod` 五种 LoadType 与 `GameObject.Find` 的先后关系（`BeforeSceneLoad` 里 Find 必空）、`AfterSceneLoad` 只解决时机不解决「首场景错位」（Build Settings 第 0 位是 Fighting.unity，`UICanvasView` 只在 Init.unity → Editor 能跑、打包必 NRE）与三条修法；六个实战坑（缓存假 null、`Open` 参数只写一次、`viewLevel` 默认 `One`、`Awake` 早于 `parent` 赋值、`Instance` 无重复保护、`sizeDelta=0` 依赖全拉伸锚点）+ 八条检查清单（2026-11-29 实证） |
 | [[小地图实现 — 图标投影与坐标映射]] | 小地图两条路线（RenderTexture 相机 vs UI 图标投影）的代价对比与选型；世界 XZ → 归一化 → UI 坐标三步映射（`enemy-player` 符号方向、`z→y`、`detectRadius` 必须覆盖全场）；yaw 抵消让「上=玩家前方」；方形逐轴 clamp vs 圆形按模长 clamp + 图标半宽内缩；模板隐藏 → `Instantiate(prefab,parent)` → 字典双向查 → 显式 Remove 的生命周期；2026-11-24 Empty 实战 8 坑（Start 顺序竞争致 `Instantiate(null)`、符号全反 180°、模板 `anchoredPosition` 未归零、clamp 溢出容器、`enemyAIs` 未判 null、`dict[key]` 直接索引、`parent=` 保持世界坐标、`using Unity.VisualScripting` 脏引用） |
 | [[TMP Text 零分配更新]] | TextMeshPro 零 GC 分配更新文本：SetText 格式化重载直接写入内部字符缓冲、SetCharArray；避开 string 拼接与 Format 的堆分配 |
 | [[UGUI 图集原理与合批]] | 图集共享纹理免切换→合批；代价：尺寸上限/整张常驻内存/按界面分组；Mask(模板缓冲打断合批) vs RectMask2D(shader 裁剪)；动静分离三档分层（Day 37 面经） |
@@ -288,4 +289,4 @@ updated: "2026-11-23"
 
 > **每日面试题与算法题不在本目录**：每天问答过的题目记录在**日记**里（`journal/YYYY-MM/YYYY-MM-DD.md` 的「每日知识问答」节），那里才是「我每天学了什么」的载体。本目录只沉淀**已消化的知识讲解**。
 
-共 150 篇资源笔记（unity 63 / os 1 / csharp 12 / algorithm 63 / archive 9 / meta 2）。算法区 63 篇已按 6 个子目录物理分类；`resources/algorithm/_index.md` 为分区导航（不计入）。
+共 151 篇资源笔记（unity 64 / os 1 / csharp 12 / algorithm 63 / archive 9 / meta 2）。算法区 63 篇已按 6 个子目录物理分类；`resources/algorithm/_index.md` 为分区导航（不计入）。
