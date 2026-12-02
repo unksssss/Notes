@@ -1,7 +1,7 @@
 ---
 title: Tags Index
 type: index
-updated: "2026-11-25"
+updated: "2026-12-02"
 ---
 
 # Tags Index
@@ -304,6 +304,10 @@ updated: "2026-11-25"
 - [[TCP 与 UDP 的区别与游戏选型]] — 面向连接/可靠/字节流 vs 无连接/不可靠/数据报；游戏选型与自研可靠 UDP
 - [[可靠 UDP 与 KCP 原理]] — 可靠 UDP 的四个机制、KCP 与 TCP 差异、可靠与不可靠双通道分流
 - [[Socket 通讯与心跳重连机制]] — `Accept` 返回新 socket、半开连接与 KeepAlive 不够用的理由、心跳参数与 NAT 约束、重连退避与抖动
+- [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] — 字节流边界、长度前缀拆包、IO 回调线程与主线程泵、thread-per-client 代价
+
+### 分帧
+- [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] — 半包/粘包/零长度即断开；长度前缀发包与累积缓冲区 `while` 拆包；`NoDelay` 治不了粘包
 
 ### 心跳与重连
 - [[Socket 通讯与心跳重连机制]] — 为什么需要应用层心跳、Ping-Pong 设计、间隔与超时的取值依据、重连 ≠ 重新 Connect
