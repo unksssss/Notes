@@ -261,6 +261,9 @@ TF-IDF weighted (rare tags + content overlap score higher):
 | [[最大FST距离]] | [[位运算]] | related |
 | [[最大FST距离]] | [[接雨水]] | related |
 | [[最大FST距离]] | [[元素方碑能量均衡]] | related |
+| [[构造数独]] | [[螺旋矩阵]] | related |
+| [[构造数独]] | [[旋转矩阵]] | related |
+| [[构造数独]] | [[元素方碑能量均衡]] | related |
 
 ## Clusters
 
