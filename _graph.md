@@ -278,3 +278,6 @@ TF-IDF weighted (rare tags + content overlap score higher):
 - [[unity知识点-2026-04-29]]
 - [[unity网络同步方案-状态同步vs帧同步]]
 
+
+| [[构造非质数和排列]] | [[构造数独]] | related |
+| [[构造非质数和排列]] | [[元素方碑能量均衡]] | related |
