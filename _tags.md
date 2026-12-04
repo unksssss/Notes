@@ -212,6 +212,7 @@ updated: "2026-12-02"
 
 ### 序列化
 - [[Unity 序列化机制]] — Unity 序列化器范围/限制、6.6 原生 Dictionary 序列化
+- [[Protobuf 序列化 — proto3 语法、线格式与 Unity 接入]] — 字段号寻址与线格式、proto3 无 presence、protoc 生成、Unity 引 DLL 与分帧两层长度
 
 ### 集合
 - [[List Capacity 与 Count — 环形索引的经典误用]] — Capacity≠Count；环形索引模数必须是 Count；RemoveAt(0) 是 O(n)
@@ -305,6 +306,7 @@ updated: "2026-12-02"
 - [[可靠 UDP 与 KCP 原理]] — 可靠 UDP 的四个机制、KCP 与 TCP 差异、可靠与不可靠双通道分流
 - [[Socket 通讯与心跳重连机制]] — `Accept` 返回新 socket、半开连接与 KeepAlive 不够用的理由、心跳参数与 NAT 约束、重连退避与抖动
 - [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] — 字节流边界、长度前缀拆包、IO 回调线程与主线程泵、thread-per-client 代价
+- [[Protobuf 序列化 — proto3 语法、线格式与 Unity 接入]] — 协议层序列化：字段号寻址、varint、外层 4 字节分帧与内层长度前缀的两层关系
 
 ### 分帧
 - [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] — 半包/粘包/零长度即断开；长度前缀发包与累积缓冲区 `while` 拆包；`NoDelay` 治不了粘包
