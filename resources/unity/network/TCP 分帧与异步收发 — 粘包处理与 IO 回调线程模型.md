@@ -1,11 +1,11 @@
 ---
 title: "TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型"
 type: resource
-tags: [unity, 网络, unity面试, Socket, TCP, 粘包, 分帧, 线程模型]
+tags: [unity, 网络, unity面试, Socket, TCP, 粘包, 分帧, 线程模型, protobuf]
 created: "2026-12-02"
-updated: "2026-12-02"
+updated: "2026-12-07"
 status: active
-summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；以及 2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）。"
+summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）；2026-12-07 补 protobuf 信封（`BaseMessage{type,payload}`）、协议号全局唯一 vs 双端镜像、递归拆包的三处坑（上界 / 半包守卫 / `Array.Copy` 长度）与收包轮询反模式。"
 source: "2026-12-02 Empty 客户端 ClientSocket.cs + EmptyServer ClientController.cs 实战复盘"
 related: ["[[TCP 与 UDP 的区别与游戏选型]]", "[[Socket 通讯与心跳重连机制]]", "[[Unity线程模型 — 子线程为什么不能碰Transform]]"]
 ---
@@ -206,7 +206,113 @@ catch (Exception e) { client.Close(); DoWork(cts.Token); throw; }
 
 教训一句话：**「看起来处理了」比「明显没处理」危险**。`Thread.Sleep(50)` 让测试期「好像没问题」，`catch { i--; }` 让广播「好像没崩」，等到真机弱网 / 多客户端时一起爆。
 
-## 九、面试延伸
+## 九、2026-12-07 补：protobuf 信封 + 协议号 + 递归拆包
+
+上面 4.2 是「教学版」的累积缓冲区。真实项目里 body 不是 JSON 而是 protobuf 时，会多出两层结构，落地形态长这样。
+
+### 9.1 三层结构：长度头 → 信封 → 业务消息
+
+```
+┌────────────┬──────────────────────────────┐
+│ 4B 长度头  │  BaseMessage (protobuf)      │
+│ (varint)   │  ├ type    : 协议号 (int32)  │
+│            │  └ payload : 业务消息 (bytes)│
+└────────────┴──────────────────────────────┘
+```
+
+**为什么要信封？** 一条 TCP 连接上要跑注册、登录、战斗、聊天几十种消息。信封把「这条消息是干什么的」（`type`）和「消息内容」（`payload`）拆开，接收端先解信封拿到 `type`，再按 `type` 找对应的解析器 —— 这是「一个 socket 跑多种消息」的最小可行解，也是 gRPC / 各种自研协议的标准形态。
+
+```protobuf
+message BaseMessage {
+  int32 type = 1;      // 协议号
+  bytes payload = 2;   // 已序列化好的业务消息
+}
+```
+
+### 9.2 序列化：`WriteMessage` 与 `ReadMessage` 必须成对
+
+```cs
+public static byte[] SerializeIMessage(IMessage message)
+{
+    using var ms = new MemoryStream();
+    var output = new CodedOutputStream(ms);
+    output.WriteMessage(message);   // 写「长度 + 内容」
+    output.Flush();
+    return ms.ToArray();
+}
+
+public static T DeserializeIMessage<T>(byte[] bytes) where T : IMessage, new()
+{
+    var input = new CodedInputStream(bytes);
+    var msg = new T();
+    input.ReadMessage(msg);         // 读「长度 + 内容」
+    return msg;
+}
+```
+
+**坑**：`WriteMessage` 写的是带外层长度的嵌套消息格式，`msg.WriteTo(stream)` 写的是裸 body。两者混用（写用 `WriteTo`、读用 `ReadMessage`）会把 body 的第一个字节当成长度字段，解出乱码或直接抛 `InvalidProtocolBufferException`。
+
+### 9.3 协议号：全局唯一 ID 优于「双端镜像」
+
+```cs
+// 方案 A：双端镜像（2026-12-07 的实际写法）
+// 客户端  Send=101/102  Receive=201/202
+// 服务端  Send=201/202  Receive=101/102
+
+// 方案 B：全局唯一（推荐）
+// 两端共用一套：C2S_Register=101  S2C_Register=201
+```
+
+镜像写法的优点是两端代码读起来都是「Send / Receive」，缺点很实在：**101 的含义取决于谁在看** —— 客户端眼里是「我要注册」，服务端眼里是「有人要注册」。日志里出现 101 时得先确认是哪一端的日志。方案 B 把方向编进名字，一眼可辨，代价是枚举长一点。
+
+### 9.4 递归拆包与它的两个代价
+
+```cs
+private void UnPackage(byte[] buf, int len)
+{
+    byte[] allbytes = new byte[len];
+    for (int i = 0; i < allbytes.Length; i++) allbytes[i] = buf[i];  // ① 上界必须是 len，不是 buf.Length
+
+    byte[] head = new byte[4];
+    Array.Copy(allbytes, 0, head, 0, 4);
+    int msgLength = ProtobufferTool.DeSerializeInt(head);
+
+    if (allbytes.Length < msgLength + 4) return;                     // ② 半包守卫，位置就在这
+
+    byte[] msgBytes = new byte[msgLength];
+    Array.Copy(allbytes, 4, msgBytes, 0, msgLength);
+
+    var bs = ProtobufferTool.DeSerialzieBaseMessage(msgBytes);
+    ProtobufferReceiveModel.Run(bs.Type, bs.Payload.ToByteArray());
+
+    int packageLen = 4 + msgLength;
+    if (packageLen < allbytes.Length)                                // ③ 还有下一包 → 递归
+    {
+        int rest = allbytes.Length - packageLen;
+        byte[] next = new byte[rest];
+        Array.Copy(allbytes, packageLen, next, 0, rest);             // ④ 复制长度写 rest，不是 packageLen
+        UnPackage(next, next.Length);
+    }
+}
+```
+
+三个必须记的点：
+
+1. **半包守卫的位置**在「读长度头之后、`new byte[msgLength]` 之前」。少这一句，分包到达时 `Array.Copy` 会抛「源数组不够长」。
+2. **`Array.Copy` 第 4 个参数是「复制多少个」**，目标数组多长就写多长。写成 `packageLen` 是「目标不够长」的 `ArgumentException`，而且**单包永远走不到，两条粘一起才炸**。
+3. **递归版每拆一包分配两次**（`next` + `msgBytes`）。1000 条/秒 = 2000 次 Gen0 分配。`while` + `offset` 游标版只用一个 `int` 推进，零额外分配 —— 这也是 4.2 里推荐 `while` 的原因。
+
+### 9.5 收包轮询 vs 异步回调
+
+12-07 的客户端为了「省事」把 `BeginReceive` 改成了 `while (true) { while (Available > 0) Receive(...); Thread.Sleep(100); }`。代价三条：
+
+- 这段代码跑在 `ConnectCallBack` 里（线程池线程），`while(true)` **永久占用一个线程池线程**；
+- `Sleep(100)` 让延迟下限变成 100ms，突发消息还会攒成一批；
+- `Receive(buffer, index, clientSocket.ReceiveBufferSize, ...)` 里 `size` 传的是「缓冲区大小」而不是「剩余空间」，`index` 累加后没有任何上界检查 —— 只有把 `buffer` 开到 1MB 才勉强不越界。
+
+正确姿势仍是 `BeginReceive` + 回调里「追加到累积缓冲区 + 拆包 + 重新挂 `BeginReceive`」，永不阻塞线程。
+
+## 十、面试延伸
 
 1. **`Listen(backlog)` 是什么？** 等待 `Accept` 的**连接队列长度**，不是并发数、不是线程数。队列满了新连接会被拒（或按系统策略重传 SYN）。
 2. **`Accept` 返回新 socket，为什么？** 监听 socket 只负责「门口接待」，返回的新 socket 代表这一个客户端，后续收发全用它。详见 [[Socket 通讯与心跳重连机制]]。
@@ -214,7 +320,7 @@ catch (Exception e) { client.Close(); DoWork(cts.Token); throw; }
 4. **为什么游戏用 UDP 还要自己做可靠？** 因为 TCP 的队头阻塞会让过期数据拖住后续数据；但 UDP 上做可靠传输，**分帧同样要自己做**（KCP 帮你做了，见 [[可靠 UDP 与 KCP 原理]]）。
 5. **`Receive` 返回 0 意味着什么？** 对端正常关闭（FIN）。这是**唯一**可靠的「优雅断开」信号，异常断开（拔网线）它不会给你。
 
-## 十、自测五问
+## 十一、自测五问
 
 1. 一次 `Receive` 收到 3000 字节，缓冲区里是 2 条完整消息 + 半条，你的循环怎么写？
 2. 为什么累积缓冲区要用「尾部追加 + 头部消费」，而不是每次都新建一个 `byte[]`？
