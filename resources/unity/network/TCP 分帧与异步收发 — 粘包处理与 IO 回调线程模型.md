@@ -312,6 +312,31 @@ private void UnPackage(byte[] buf, int len)
 
 正确姿势仍是 `BeginReceive` + 回调里「追加到累积缓冲区 + 拆包 + 重新挂 `BeginReceive`」，永不阻塞线程。
 
+### 9.6 2026-12-08 补：双端同构代码，只改了一边
+
+12-07 服务端 `ClientController.UnPackage` 修了三处（半包守卫 / `Array.Copy` 复制长度 / 异常后 `break`），客户端 `ClientSocket.UnPackage` 是**同一份逻辑抄过去的**，只跟着改了复制长度那一处，**半包守卫没补**：
+
+```csharp
+// 服务端（12-07 已修）
+int msgLength = ProtobufferTool.DeSerializeInt(head);
+if (allbytes.Length < msgLength + headLen) return;   // ← 包不全，等下次补
+byte[] msgBytes = new byte[msgLength];
+Array.Copy(allbytes, headLen, msgBytes, 0, msgLength);
+
+// 客户端（12-08 仍是原样）
+int msgLength = ProtobufferTool.DeSerializeInt(head);
+byte[] msgBytes = new byte[msgLength];
+Array.Copy(allbytes, headLen, msgBytes, 0, msgLength);   // ← 分包到达必抛 ArgumentException
+```
+
+三条结论：
+
+1. **「双端同构的拆包代码」是 bug 的温床**。同一段逻辑抄两遍，修的时候必然漏一边 —— 这也是「协议层抽成共享类库」最朴素的理由（比「少写代码」重要得多）。
+2. **半包在客户端更容易发生**，因为它面对的是真实网络：`ReceiveBufferSize = 2KB`、登录消息正文才几十字节，但**长度头 4 字节和正文分属两个 TCP 段**完全合法（关掉 Nagle 后更常见）。
+3. **`buffer` 从 `1024` 改到 `1024 * 1024`** 只是把越界推迟到「单次突发 > 1MB」，不是修复。真正该改的是 `size` 参数传剩余空间 `buffer.Length - index`，并给 `index` 加上界判断。
+
+另外 12-08 的客户端协议分发还漏了一个分支：`OnReceiveRegisterAccount` 只在 `tips.Success == true` 时入队回调，**失败时 UI 没有任何反馈**（服务端明明回了 `tips.Tips = "注册失败"`）。「收到包但没处理」比「没收到包」难查得多 —— 协议分发表里每个协议都该有成功/失败两条路径。
+
 ## 十、面试延伸
 
 1. **`Listen(backlog)` 是什么？** 等待 `Accept` 的**连接队列长度**，不是并发数、不是线程数。队列满了新连接会被拒（或按系统策略重传 SYN）。
