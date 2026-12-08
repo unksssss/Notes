@@ -3,9 +3,9 @@ title: "Profiler自定义采样"
 type: resource
 tags: [unity, 性能优化, Profiler]
 created: "2026-04-28"
-updated: "2026-04-29"
+updated: "2026-12-08"
 status: active
-summary: "Unity Profiler 自定义采样标记定位性能瓶颈"
+summary: "Unity Profiler 自定义采样标记定位性能瓶颈；分方向定位法：CPU/GPU 瓶颈区分（Main Thread / Render Thread / Gpu Time）、UI 卡看 Canvas.BuildBatch 与 Layout Rebuild、内存看 Memory Profiler 的 Managed/Native/Texture/Mesh"
 source: ""
 related: ["[[unity知识点-2026-04-28]]", "[[unity知识点-2026-04-29]]", "[[scriptableobject数据驱动设计]]", "[[unity-inputsystem详解]]", "[[unity网络同步方案-状态同步vs帧同步]]"]
 ---
@@ -50,6 +50,27 @@ Profiler.BeginSample("Character");
 }
 Profiler.EndSample();
 ```
+
+## 分方向定位：别只说「用 Profiler 看」（Day 79 面经补）
+
+面试里「帧率掉了怎么查」只答「开 Profiler」是丢分回答。正确姿势是**先看现象定方向，再看具体计数器，最后用数据证明修好了**：
+
+| 现象 | 先看哪里 | 关键计数器 |
+|:----|:---------|:----------|
+| 整体卡顿 | Timeline + 帧时间 | Main Thread / Render Thread 各自耗时 |
+| GC 卡顿 | GC Alloc 柱状图 | `GC.Collect` 次数、每帧分配字节数 |
+| UI 卡 | `Canvas.BuildBatch`、`Canvas.SendWillRenderCanvases` | `Layout Rebuild`、`Graphic Raycaster`、重建次数 |
+| 渲染卡 | Render Thread / GPU Time | `Batches`、`SetPass Calls`、`Triangles`、`Overdraw` |
+| 加载卡 | Loading 模块 | 资源加载耗时、`AsyncUpload`、主线程是否被同步加载阻塞 |
+| 内存问题 | Memory Profiler | Managed / Native Memory、Texture / Mesh / AudioClip、对象数量 |
+
+### 怎么区分 CPU 瓶颈还是 GPU 瓶颈
+
+- **只说「DrawCall 多」不够**。DrawCall 主要增加 **CPU 提交渲染命令**的成本（Main Thread → Render Thread）；但真正慢的如果是 GPU（Shader 复杂、Overdraw 高、阴影/后处理重），降 DrawCall 没用。
+- **判据**：Main Thread / Render Thread 时间高、GPU Time 低 → CPU 瓶颈；GPU Time 是长板 → GPU 瓶颈。
+- 结合 Frame Debugger 看「具体是哪批 DrawCall」，不要凭猜。
+
+**回答模板**：「我先按现象选模块——卡顿看 Timeline 和帧时间，GC 看 GC Alloc，UI 看 Canvas.BuildBatch 和 Layout，渲染看 SetPass / DrawCall 和 GPU Time，内存用 Memory Profiler 看 Texture / Mesh / Managed / Native——定位后再谈优化手段，最后拿优化前后的毫秒数或 GC Alloc 数据证明有效。」
 
 ## 常见误区
 

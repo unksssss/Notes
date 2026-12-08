@@ -3,7 +3,7 @@ title: "TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型"
 type: resource
 tags: [unity, 网络, unity面试, Socket, TCP, 粘包, 分帧, 线程模型, protobuf]
 created: "2026-12-02"
-updated: "2026-12-07"
+updated: "2026-12-08"
 status: active
 summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）；2026-12-07 补 protobuf 信封（`BaseMessage{type,payload}`）、协议号全局唯一 vs 双端镜像、递归拆包的三处坑（上界 / 半包守卫 / `Array.Copy` 长度）与收包轮询反模式。"
 source: "2026-12-02 Empty 客户端 ClientSocket.cs + EmptyServer ClientController.cs 实战复盘"
@@ -336,6 +336,44 @@ Array.Copy(allbytes, headLen, msgBytes, 0, msgLength);   // ← 分包到达必�
 3. **`buffer` 从 `1024` 改到 `1024 * 1024`** 只是把越界推迟到「单次突发 > 1MB」，不是修复。真正该改的是 `size` 参数传剩余空间 `buffer.Length - index`，并给 `index` 加上界判断。
 
 另外 12-08 的客户端协议分发还漏了一个分支：`OnReceiveRegisterAccount` 只在 `tips.Success == true` 时入队回调，**失败时 UI 没有任何反馈**（服务端明明回了 `tips.Tips = "注册失败"`）。「收到包但没处理」比「没收到包」难查得多 —— 协议分发表里每个协议都该有成功/失败两条路径。
+
+### 9.7 2026-12-08 补：从「每包新建数组」到环形缓冲区（Day 79 拔高题）
+
+当前拆包是「递归 + `Array.Copy` 到新数组」，每拆一包至少两次分配（`new byte[msgLength]` + 剩余部分 `new byte[]`）。高频小包下这是持续的 GC 压力。工程上的进阶写法是**环形缓冲区（ring buffer / circular buffer）**：
+
+```
+buffer: [   |   |msgB尾|msgA头|   |   |   ]
+              ↑read          ↑write
+已读区 ←———— ————→ 未读区 ————→ 可写区（绕回）
+```
+
+**三要素**：
+
+1. **两指针 + 取模**：`readIndex` / `writeIndex` 都按 `index = (index + 1) % capacity` 前进，写到尾部就绕回头部；
+2. **容量留一格空位**：`writeIndex + 1 == readIndex` 表示**满**，`readIndex == writeIndex` 表示**空**。否则「满」和「空」的指针状态一样，无法区分 → 有效容量是 `capacity - 1`；
+3. **扩容搬移**：写入后未读数据超过阈值（或一次包大于剩余连续空间），分配 2 倍新数组，把未读区**按逻辑顺序** `Array.Copy` 两次（尾部一段 + 头部一段），重置 `read=0, write=count`。
+
+**拆包流程**（零分配版）：
+
+```csharp
+int readable = (writeIndex - readIndex + capacity) % capacity;
+if (readable < headLen) return;                  // 头都不够
+int msgLen = ReadInt32BigEndianAt(readIndex);    // 直接从环形缓冲读，不 copy
+if (readable < headLen + msgLen) return;         // 半包，保留等下次
+HandleMessage(buffer, readIndex + headLen, msgLen); // 业务直接消费这段
+readIndex = (readIndex + headLen + msgLen) % capacity; // 推进读指针，无需搬移
+```
+
+**收益 vs 代价**：
+
+| | 每包 `Array.Copy` 到新数组 | 环形缓冲区 |
+|:--|:--------------------------|:----------|
+| 分配 | 每包 2 次 `new byte[]` | 只在**扩容**时分配，稳态零分配 |
+| CPU | 每次全量复制剩余字节 | 只读指针推进；扩容才搬移 |
+| 复杂度 | 简单，递归几行 | 指针取模 / 满空判定 / 扩容搬移，写错就是静默数据损坏 |
+| 适用 | 低频消息、原型期 | 高频小包、长连接、GC 敏感 |
+
+⚠️ **易错点**：① 满空判定必须留一格，或者额外维护 `count` 字段；② 扩容搬移要按**逻辑顺序**而不是物理下标顺序，绕回的那段别漏；③ `ReadInt32BigEndianAt` 遇到「长度头跨环尾」要分两次读、拼起来，不能一次 `BitConverter`；④ 消费者的 `HandleMessage` 若把这段字节**存起来异步用**，仍然要 copy——零分配只在「同步消费完就丢」时成立。
 
 ## 十、面试延伸
 

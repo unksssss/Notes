@@ -69,10 +69,11 @@ updated: "2026-12-08"
 | [[Unity Input System 使用指南]] | Unity 新版 Input System 完整使用指南，从安装、创建Action、绑定按键到代码读取输入；**Value action 的 performed/canceled 触发语义**（performed 只在「default → 非 default」时触发一次，非零区间内换向不再触发）与「Button 用回调 / Value 用轮询」取舍，含「只订 performed → 松手不归零」实战故障与多输入源 `isJoyStickControl` 死锁（2026-10-28 补强） |
 | [[unity-inputsystem详解]] | 从面试题出发，由浅入深讲解 Unity Input System 的原理与应用 |
 
-### network（4）
+### network（5）
 
 | File | Summary |
 | --- | --- |
+| [[Nagle 算法与 IO 模型 — 40ms 陷阱、epoll 与并发连接]] | Nagle（发送方攒小段等 ACK）× Delayed ACK（接收方等捎带 ~40ms）互等 → 小请求响应固定延迟地板；抓包特征（裸 ACK + ~40ms gap）与 `Socket.NoDelay = true` / 合并一次 Write；关 Nagle 不解决粘包；五大 IO 模型与「阻塞/非阻塞 × 同步/异步」两个维度（前四种都是同步 IO）、select/poll/epoll 差异（O(n) 全量拷贝 vs O(就绪)）与 IOCP；对照 EmptyServer 一连接一线程的 C10K 代价与 `Thread.Sleep(100)`、`catch { i-- }` 问题 |
 | [[TCP 与 UDP 的区别与游戏选型]] | TCP vs UDP 十维度对比表；**字节流 vs 数据报**的边界差异（收发次数不对应 / 读不完时续读 vs 截断 / 粘包归属与三种划界方案）；**队头阻塞**是实时游戏弃用 TCP 的核心原因（位置数据有时效性，宁可丢包也不等重传）；Nagle 算法坑与 `NoDelay`；业界方案 UDP + 自研可靠（KCP/ENet/UTP） |
 | [[可靠 UDP 与 KCP 原理]] | **可靠 UDP = 把序列号 / ACK / 重传 / 滑动窗口搬到用户态重做**（TCP 那套在内核里改不动）；附 **RTT / RTO / SRTT / RTTVAR / MSS / MTU / BDP 术语速查**；**四个机制逐个拆解**：一次丢包完整走查、TCP 字节序号 vs 包序号、累积确认 vs 位图确认、超时重传 vs 快速重传（阈值为何是 3）、`min(rwnd, cwnd)` 与流量控制·拥塞控制分工；**RTO 是算出来的**（Karn 算法 + Jacobson 公式 + 退避 ×2 vs ×1.5）、BDP 与吞吐上限公式、`MSS = MTU − 首部`；KCP 比 TCP 快在哪 = 用带宽换延迟；**选择性可靠**——指令类走可靠通道、状态类走不可靠通道；附自测六问 |
 | [[Socket 通讯与心跳重连机制]] | Socket 两端 API 顺序（**`Accept` 返回新 socket**，监听 socket 是前台、新 socket 是服务员）；三次握手与 API 对应 + `backlog` 溢出；**半开连接**与 TCP KeepAlive 四个不够用的理由（默认 2 小时 / 只在空闲发 / 应用层不可见 / NAT 可能先回收）；心跳 Ping-Pong 设计与参数（间隔 3~10s、超时 2~3 倍、**间隔必须小于 NAT 表项超时**）；重连 = 指数退避 + 抖动 + 上限，且重连后要重新鉴权/恢复会话/拉全量快照；Unity 三坑（切后台停心跳、`System.Threading.Timer` 线程、心跳包零分配）；附「自己项目没做心跳」的面试话术 |
@@ -82,7 +83,7 @@ updated: "2026-12-08"
 
 | File | Summary |
 | --- | --- |
-| [[profiler自定义采样]] | Unity Profiler 自定义采样标记定位性能瓶颈 |
+| [[profiler自定义采样]] | Unity Profiler 自定义采样标记定位性能瓶颈；**分方向定位法**：CPU/GPU 瓶颈区分（Main Thread / Render Thread / GPU Time）、UI 卡看 `Canvas.BuildBatch` 与 Layout Rebuild、内存看 Memory Profiler；「只说 DrawCall 多」为什么是丢分回答 |
 
 ### physics（5）
 
@@ -144,7 +145,8 @@ updated: "2026-12-08"
 
 | File | Summary |
 | --- | --- |
-| [[Boehm GC 保守式垃圾回收原理]] | Unity Mono 使用的 Boehm GC 是保守式(Conservative)GC，不精确追踪引用，而是扫描堆栈内存判断指针；内存碎片危害与缓解（分代/对象池/LOH） |
+| [[Boehm GC 保守式垃圾回收原理]] | Unity Mono 使用的 Boehm GC 是保守式(Conservative)GC，不精确追踪引用，而是扫描堆栈内存判断指针；内存碎片危害与缓解（分代/对象池/LOH）；**「假指针」= 栈上整数恰好等于堆内地址 → 宁可错留不可错杀（漏回收不误回收）**；为什么保守式做不了分代（没有精确类型元数据 → write barrier 无从下手、不能移动对象）+ 增量 GC 是它唯一的「分帧」手段；`GC.Collect()` 为什么在 Unity 被劝退（同步全扫尖峰、清不掉假指针、打断增量节奏、堆不退还 OS） |
+| [[MySQL 索引与事务 — B+树、回表与隔离级别]] | InnoDB 为什么用 B+ 树（非叶只存键→矮树高少 IO、叶子双向链→范围查询友好）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与四类失效场景；ACID 靠 undo/redo log + 锁/MVCC；脏读/不可重复读/幻读与四隔离级别；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 `MySQLConnectionMgr` 手算 `lastID+1` 的 read-modify-write 竞态与 `AUTO_INCREMENT` + 唯一索引正解 |
 | [[MySQL 数据访问 — MySqlConnector 连接池与参数化查询]] | `new MySqlConnection(cs)` 是「从池里借逻辑连接」而非建连；连接串四参数语义（**`Min Pool Size` 是首次 Open 预建数、不是保活数**；`Max Pool Size` 打满后是**阻塞排队**而非拒绝）；三层 `using` 与「**Reader 未关连接回不了池**」；参数化防注入的真实原理（语句结构先编译、参数后到）+ `AddWithValue` 两个隐性代价（类型靠 C# 值推断致索引失效 / string 长度推断致 plan cache 命中率下降）；**手算 `lastID+1` 的四个问题**（thread-per-client 并发竞态撞主键 / `select *` 全表扫 / 两条连接非原子 / 删尾复用 ID）与 `AUTO_INCREMENT` + `LastInsertedId` 正解；登录「取回 C# 比对」vs「SQL 条件比对」六维对照；密码明文 → PBKDF2/BCrypt/Argon2 + `FixedTimeEquals`；同步查库阻塞接收线程的连锁后果 |
 | [[C# foreach 与枚举器零分配]] | foreach 的 GC 真相：数组 for 展开零分配、List<T> struct 枚举器不走接口零分配、接口接收枚举器即装箱、yield 状态机分配 |
 | [[C# 闭包与委托 — 隐藏类与 GC 陷阱]] | 闭包=编译器为捕获变量的匿名方法生成隐藏类（c__DisplayClassX），捕获变量搬字段、存活期=委托引用存活期 → 静态/事件订阅拴住 this=泄漏；每帧 new 捕获型 lambda=持续 GC Alloc（Day 36 面经） |

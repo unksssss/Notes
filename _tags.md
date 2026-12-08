@@ -1,7 +1,7 @@
 ---
 title: Tags Index
 type: index
-updated: "2026-12-02"
+updated: "2026-12-08"
 ---
 
 # Tags Index
@@ -16,7 +16,7 @@ updated: "2026-12-02"
 - [[unity-inputsystem详解]] — 从面试题出发，由浅入深讲解 Unity Input System 的原理与应用
 
 ### Profiler
-- [[profiler自定义采样]] — Unity Profiler 自定义采样标记定位性能瓶颈
+- [[profiler自定义采样]] — Unity Profiler 自定义采样标记定位性能瓶颈；分方向定位（CPU/GPU 瓶颈、UI 卡看 Canvas.BuildBatch、内存看 Memory Profiler）
 
 ### ScriptableObject
 - [[scriptableobject数据驱动设计]] — 从面试题出发，由浅入深讲解 ScriptableObject 的原理与应用
@@ -90,6 +90,7 @@ updated: "2026-12-02"
 - [[UGUI DrawCall 与性能优化]] — 合批五条件 + 破批十大元凶 + Overdraw + 诊断工具链（面试八问 Q8）
 - [[TCP 与 UDP 的区别与游戏选型]] — 队头阻塞为何让游戏弃用 TCP；粘包是 TCP 独有问题
 - [[可靠 UDP 与 KCP 原理]] — 「UDP 怎么保证可靠」高频题：四个机制逐个拆解 + RTO 怎么算（Karn / Jacobson 公式 / 退避）+ KCP 快在哪 + 选择性可靠
+- [[Nagle 算法与 IO 模型 — 40ms 陷阱、epoll 与并发连接]] — 「小包偶发 40ms 延迟」面经：Nagle × Delayed ACK 互等、抓包特征、`NoDelay` 修法；五大 IO 模型与 epoll/IOCP 深水区
 
 ### 协程
 - [[协程原理与unitask]] — Unity 协程工作原理、局限性与 UniTask 替代方案
@@ -302,6 +303,7 @@ updated: "2026-12-02"
 - [[平面反射 — 镜像相机、斜投影裁剪与反射贴图采样]] — 镜像矩阵、`CalculateObliqueMatrix`、绕序翻转、RT/镜像相机生命周期
 
 ### 网络
+- [[Nagle 算法与 IO 模型 — 40ms 陷阱、epoll 与并发连接]] — Nagle × Delayed ACK 的 40ms 地板与抓包特征、NoDelay；五大 IO 模型与 select/poll/epoll、一连接一线程的 C10K 代价
 - [[TCP 与 UDP 的区别与游戏选型]] — 面向连接/可靠/字节流 vs 无连接/不可靠/数据报；游戏选型与自研可靠 UDP
 - [[可靠 UDP 与 KCP 原理]] — 可靠 UDP 的四个机制、KCP 与 TCP 差异、可靠与不可靠双通道分流
 - [[Socket 通讯与心跳重连机制]] — `Accept` 返回新 socket、半开连接与 KeepAlive 不够用的理由、心跳参数与 NAT 约束、重连退避与抖动
@@ -319,12 +321,14 @@ updated: "2026-12-02"
 
 ### 数据库
 - [[MySQL 数据访问 — MySqlConnector 连接池与参数化查询]] — 连接池借还语义（Min/Max Pool Size 真实含义）、三层 using 与 Reader 未关的连接归还、参数化防注入原理、手算主键的并发竞态、密码存储、同步查库阻塞接收线程
+- [[MySQL 索引与事务 — B+树、回表与隔离级别]] — B+树为何矮胖且利于范围查询、聚簇/二级索引与回表、最左前缀与失效场景、ACID 靠什么日志、四隔离级别与三问题、MVCC + Next-Key Lock 压幻读、对照手算主键竞态
 
 ### 操作系统
 - [[进程与线程 — 基本概念与关系]] — 进程=资源分配单位、线程=调度单位；共享代码段/数据段/堆、独享栈/寄存器/TID；线程崩溃带走整个进程；切换开销与 TLB
 
 ### 进程与线程
 - [[进程与线程 — 基本概念与关系]] — 「栈是私有的，堆是大家的」；`count++` 非原子与三种修法；进程/线程/协程三层对比；Unity 主线程-子线程映射
+- [[Nagle 算法与 IO 模型 — 40ms 陷阱、epoll 与并发连接]] — 五大 IO 模型两个维度、同步/异步分界在数据拷贝阶段、select/poll/epoll 与 IOCP、thread-per-client 的 C10K 代价
 
 ### 输入系统
 - [[unity-inputsystem详解]] — 从面试题出发，由浅入深讲解 Unity Input System 的原理与应用；第 8 节补重开局泄漏（`InputSystem_Actions` 非 UnityEngine.Object，`LoadScene` 不销毁 → MissingReferenceException）
