@@ -3,8 +3,8 @@ title: "MySQL 数据访问 — MySqlConnector 连接池与参数化查询"
 type: resource
 tags: [csharp, database, mysql, network, security]
 created: "2026-12-08"
-updated: "2026-12-08"
-source: "灯皇 2026-12-08 在 EmptyServer 新建 MySQLConnectionMgr，接上注册/登录落库"
+updated: "2026-12-09"
+source: "灯皇 2026-12-08 在 EmptyServer 新建 MySQLConnectionMgr，接上注册/登录落库；2026-12-09 补 BLOB 头像列"
 status: active
 ---
 
@@ -225,7 +225,84 @@ catch (Exception e)
 
 ---
 
-## 九、一个典型的连接串安全清单
+## 九、BLOB 列：`GetBytes` 分块读取的四个坑（2026-12-09 补）
+
+`HeadData` 加进 `account` 表后，`GetAccountInfo` 需要把头像字节读回来。这一段的实现里连踩四坑：
+
+```csharp
+// ❌ 2026-12-09 实际写出的版本（省略外层）
+byte[] buffer = new byte[1024 * 1024];                       // ① 预分配 1MB
+int ordinal = reader.GetOrdinal("HeadData");
+long dataSize = reader.GetBytes(ordinal, 0, buffer, 0, buffer.Length);   // ② 先读了一次
+using (MemoryStream ms = new MemoryStream((int)dataSize))
+{
+    long bytesRead = reader.GetBytes(ordinal, 0, buffer, 0, buffer.Length);  // ③ 又从 0 读一次
+    while (bytesRead > 0)
+    {
+        ms.Write(buffer, 0, (int)bytesRead);
+        bytesRead = reader.GetBytes(ordinal, ms.Position, buffer, 0, buffer.Length);
+    }
+}                                                            // ④ ms 出了 using 就被 Dispose
+accountData.HeadData = UnsafeByteOperations.UnsafeWrap(buffer);   // ⑤ 用的是 buffer，不是 ms
+```
+
+**坑 1：`GetBytes` 的五个参数是「列内偏移 / 目标数组 / 目标偏移 / 最多读多少」**
+
+```csharp
+public long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length);
+```
+
+- `dataOffset` = **列内部**的起始字节位置（不是目标数组的偏移）；
+- `bufferOffset` = 目标数组写到哪里；
+- 返回**实际读到的字节数**，读到头返回 0（这就是 `while (bytesRead > 0)` 能成立的原因）；
+- 传 `buffer = null` 时**只返回列的总长度**、不读数据——这才是拿长度的正确姿势：
+
+```csharp
+long total = reader.GetBytes(ordinal, 0, null, 0, 0);   // 只问长度，零拷贝
+```
+
+**坑 2：第一块被读了两次**
+
+`dataSize = GetBytes(..., 0, buffer, ...)` 已经把首块写进 `buffer`，紧接着 `bytesRead = GetBytes(..., 0, buffer, ...)` 又从偏移 0 读一遍 → 首块被处理两次。若目标容器用「按 position 追加」，数据直接翻倍；这里因为 `ms` 从空开始、`buffer` 被覆盖写，才侥幸没暴露——**能跑不等于对**。
+
+**坑 3：读进了 `MemoryStream`，最后却 wrap 了原始 `buffer`**
+
+`buffer` 是 1MB 预分配数组，只有前 N 字节是头像，剩下全是 0。`UnsafeWrap(buffer)` 于是把 **1MB（含 95% 垃圾）**当头像发出去：protobuf 序列化发 1MB、服务端回包 1MB、MySQL 再存 1MB。正确写法二选一：
+
+```csharp
+// 简单版：BLOB 上限 16MB，头像几十 KB，一次读完就够，根本不用分块
+long len = reader.GetBytes(ordinal, 0, null, 0, 0);
+byte[] data = new byte[len];
+reader.GetBytes(ordinal, 0, data, 0, data.Length);
+
+// 大对象版（> 单次 buffer 时）：正确累计源偏移
+int offset = 0, read;
+while ((read = (int)reader.GetBytes(ordinal, offset, buffer, 0, buffer.Length)) > 0)
+{
+    ms.Write(buffer, 0, read);
+    offset += read;              // ← 源偏移按已读总数累加
+}
+byte[] data2 = ms.ToArray();     // ← 用 ms 的结果，不是 buffer
+```
+
+**坑 4：`reader` 没有 `using`**
+
+`using (MySqlCommand)` 不负责关 reader。reader 未 `Dispose` 时连接处于「有活动结果集」状态，`Dispose` 连接会先强制关闭 reader（MySqlConnector 会兜底），但**连接在 reader 存活期间无法回池**——高并发下表现为池耗尽。同第五节「`using` 的三层」。
+
+> 附加：`reader.GetInt32("ID")` 这类**按列名**取值的重载内部要查一次列名 → ordinal 的映射。循环里逐列按名取是热路径浪费，先 `GetOrdinal` 缓存成 int 再取。
+
+**列类型上限**（选错类型就是运行期炸）：
+
+| 类型 | 上限 | 头像（PNG 30~80KB） |
+| --- | --- | --- |
+| `TINYBLOB` | 255 B | ✗ |
+| `BLOB` | 64 KB | ⚠️ 简单头像能进，复杂头像 `Data too long for column` |
+| `MEDIUMBLOB` | 16 MB | ✓ 推荐 |
+| `LONGBLOB` | 4 GB | 过度 |
+
+---
+
+## 十、一个典型的连接串安全清单
 
 - [ ] 密码不进源码 / 不进 git（走环境变量、`appsettings.json` + User Secrets、或配置中心）
 - [ ] 生产账号**不用 root**，按库授权（`GRANT SELECT,INSERT,UPDATE ON empty.* TO 'app'@'10.%'`）
@@ -235,7 +312,7 @@ catch (Exception e)
 
 ---
 
-## 十、面试延伸
+## 十一、面试延伸
 
 1. **`Connection` 是线程安全的吗？** 不是。一条连接同一时刻只能被一个线程用（`DataReader` 未关时更是独占）。要并发就多借几条（池会给你），不要共享一条。
 2. **连接池会不会「泄漏」？** 会。未 `Dispose` 的连接在 GC 前一直占着物理连接；`MySqlConnection` 有 finalizer 兜底，但 finalizer 线程是单线程、时机不确定 → 高并发下表现为「池耗尽」而不是「内存涨」。
@@ -243,17 +320,20 @@ catch (Exception e)
 4. **为什么 `select *` 在索引题里是负面案例？** ① 回表（二级索引不带整行，`*` 必然回表）；② 覆盖索引失效（只查 `ID` 时能走索引不读行）；③ 表结构变更时客户端字段错位。
 5. **`AUTO_INCREMENT` 与分布式 ID 的取舍？** 单库单表用自增；分库分表要全局唯一 → 号段模式（Leaf）/ 雪花（趋势递增但依赖时钟）/ UUID（无序，B+ 树插入页分裂严重）。
 
-## 十一、自测五问
+## 十二、自测五问
 
 1. `using (MySqlCommand)` 里 `ExecuteReader()` 出来的 reader 不 `Dispose`，这条连接还能回池吗？
 2. `Min Pool Size=5` 是「保活 5 条」还是「启动预建 5 条」？空闲时会补建吗？
 3. `GetLastID()` + `INSERT` 在两条连接上，为什么加事务也救不了并发重复主键？
 4. `AddWithValue("@p", someString)` 会带来哪两个隐性代价？
 5. 密码为什么不能用「单次 SHA256 + 固定盐」？慢哈希的「慢」是在防什么？
+6. `GetBytes(ordinal, 0, null, 0, 0)` 为什么能只取长度？`dataOffset` 与 `bufferOffset` 分别指什么？
+7. 头像 PNG 50KB 存 `BLOB` 列什么时候炸？`MEDIUMBLOB` 是多少？
 
 ## 相关
 
 - [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] —— 服务端 thread-per-client 的代价；本篇第七节是它在「数据库阻塞」上的延伸
+- [[Texture2D 与字节互转 — EncodeToPNG、LoadImage 与图集区域拷贝]] —— 第九节 BLOB 里那 1MB 字节的上游：头像 PNG 怎么来的、为什么 1MB 里 95% 是垃圾
 - [[Protobuf 序列化 — proto3 语法、线格式与 Unity 接入]] —— 登录/注册消息体的序列化层
 - [[Unity线程模型 — 子线程为什么不能碰Transform]] —— 「IO 线程不能碰 Unity API」的同源问题：阻塞式 IO 会吃掉线程
 - [[内存管理方案对比]] —— `Dispose` / finalizer / 资源确定性释放

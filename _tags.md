@@ -1,7 +1,7 @@
 ---
 title: Tags Index
 type: index
-updated: "2026-12-08"
+updated: "2026-12-09"
 ---
 
 # Tags Index
@@ -295,6 +295,10 @@ updated: "2026-12-08"
 - [[Unity 渲染批处理体系]] — SRP Batcher / GPU Instancing / 静态动态合批
 - [[URP 卡通描边 — 法线外扩与 ZOffset]] — 两 Pass 描边：法线外扩 + Cull Front、屏幕恒定线宽补偿、ZOffset 治脸部脏描边
 - [[平面反射 — 镜像相机、斜投影裁剪与反射贴图采样]] — 镜像相机 + 斜投影裁剪 + GL.invertCulling + 屏幕空间采样；三方案边界与十坑
+- [[Texture2D 与字节互转 — EncodeToPNG、LoadImage 与图集区域拷贝]] — Sprite/Texture2D/byte[] 互转五步、rect vs textureRect、SetPixels 参数语义、Read/Write Enabled、原生内存必须 Destroy
+
+### 贴图与图片编码
+- [[Texture2D 与字节互转 — EncodeToPNG、LoadImage 与图集区域拷贝]] — 头像上传：图集抠图 → PNG 编码 → protobuf bytes → MySQL BLOB；PNG/JPG/RawTextureData 取舍、UnsafeWrap 零拷贝契约
 
 ### 描边
 - [[URP 卡通描边 — 法线外扩与 ZOffset]] — 背面外扩法做描边：沿顶点法线推 + 反转剔除只渲染背面；ZOffset / 深度偏移解决描边被自身表面穿插截断

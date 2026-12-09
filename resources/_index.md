@@ -1,7 +1,7 @@
 ---
 title: resources index
 type: index
-updated: "2026-12-08"
+updated: "2026-12-09"
 ---
 
 # Resources
@@ -95,10 +95,11 @@ updated: "2026-12-08"
 | [[Rigidbody 睡眠与 Trigger Collider]] | 睡眠机制（低于 SleepThreshold + 无外力 → 停模拟省 CPU；传送不自动唤醒用 MovePosition/WakeUp）；Trigger 只重叠检测走 OnTrigger、开销低，触发同样需至少一方有刚体（Day 36 面经） |
 | [[魂类命中判定 — 动画窗口与多段去重]] | 魂类判定 = **动画驱动的时间窗口 + 逐帧碰撞 + 一次攻击只结算一次**；前摇/窗口/后摇三段的设计意图（读招与攻击代价）；三种判定形状取舍（骨骼挂 collider / Overlap 快照 / 扫掠）；`HashSet.Add` 返回 false 即已命中、**连段必须按段重置**；部位倍率与削韧（poise）驱动战斗节奏；i-frame 用 AnimationCurve 而非硬编码；**顿帧必须用 `WaitForSecondsRealtime`**；联机刻意不做延迟补偿 |
 
-### rendering（5）
+### rendering（6）
 
 | File | Summary |
 | --- | --- |
+| [[Texture2D 与字节互转 — EncodeToPNG、LoadImage 与图集区域拷贝]] | 头像上传链路的四个对象（`Sprite` / `Texture2D` / `byte[]` / `ByteString`）与互转五步；**`sprite.rect` 是 sprite 自身矩形、`sprite.textureRect` 才是图集里的真实区域**（用 rect 抠图集 = 抠错块，单图模式下永不暴露）；`SetPixels(x,y,w,h,colors)` 四个 int 全描述**目标**写入区（把图集偏移当目标起点 → `Rect is out of bounds`）；`GetPixels`/`EncodeToPNG` 依赖 **Read/Write Enabled** 的三个解法；`LoadImage` 尺寸由文件头决定、失败返回 `false` 不抛异常；`new Texture2D` 的像素在**原生内存**、GC 管不到必须 `Destroy`；PNG / JPG / `GetRawTextureData` 取舍与带宽账；`UnsafeWrap` 零拷贝「原数组不得再改」的契约 |
 | [[平面反射 — 镜像相机、斜投影裁剪与反射贴图采样]] | Built-in 管线平面反射五步链路：镜像相机 + **镜像矩阵**（`I - 2nnᵀ`，乘在 view 矩阵左）× **斜投影裁剪**（`CalculateObliqueMatrix` 把近裁剪面扭到镜面，否则倒影里出现地板背面；`clipPlaneOffset` 防镜面自反射递归；正交投影下必退化）→ **`GL.invertCulling` 翻绕序**（镜像行列式为负，必须 try/finally 复位，否则主画面也里外翻）→ **屏幕空间采样**（`ComputeScreenPos` 必须除 w）。含三方案边界（Probe 照不出角色 / SSR 反射不到屏幕外 / Planar DrawCall 翻倍）、RT 与镜像相机生命周期（`[ExecuteAlways]` 下 `Destroy` vs `DestroyImmediate`）、`Screen position out of view frustum` 根因（SceneView 正交相机触发 `OnWillRenderObject`）、10 条坑清单、移植 URP 的 CommandBuffer 对照 |
 | [[URP 卡通描边 — 法线外扩与 ZOffset]] | 两 Pass 描边法（Cull Front + 沿法线外扩）：屏幕恒定线宽的「视空间 Z × FOV」补偿（FOV 由 `unity_CameraProjection._m11` 反解）、ZOffset 只改 `positionCS.z` 治脸部脏描边（透视走投影矩阵 z 行重算）、顶点采样必须 `tex2Dlod`；五 Pass 分工、描边要写深度、硬边破面等六坑、与屏幕后处理 Sobel 取舍 |
 | [[ParticleSystem详解]] | Unity ParticleSystem 全部模块属性详解，按开发频率排序，附常见参数调优方案。 |
@@ -299,4 +300,4 @@ updated: "2026-12-08"
 
 > **每日面试题与算法题不在本目录**：每天问答过的题目记录在**日记**里（`journal/YYYY-MM/YYYY-MM-DD.md` 的「每日知识问答」节），那里才是「我每天学了什么」的载体。本目录只沉淀**已消化的知识讲解**。
 
-共 159 篇资源笔记（unity 65 / os 1 / csharp 14 / algorithm 68 / archive 9 / meta 2）。算法区 68 篇已按 6 个子目录物理分类；`resources/algorithm/_index.md` 为分区导航（不计入）。
+共 162 篇资源笔记（unity 67 / os 1 / csharp 15 / algorithm 68 / archive 9 / meta 2）。算法区 68 篇已按 6 个子目录物理分类；`resources/algorithm/_index.md` 为分区导航（不计入）。
