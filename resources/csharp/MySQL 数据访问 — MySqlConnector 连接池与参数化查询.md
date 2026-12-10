@@ -3,8 +3,8 @@ title: "MySQL 数据访问 — MySqlConnector 连接池与参数化查询"
 type: resource
 tags: [csharp, database, mysql, network, security]
 created: "2026-12-08"
-updated: "2026-12-09"
-source: "灯皇 2026-12-08 在 EmptyServer 新建 MySQLConnectionMgr，接上注册/登录落库；2026-12-09 补 BLOB 头像列"
+updated: "2026-12-10"
+source: "灯皇 2026-12-08 在 EmptyServer 新建 MySQLConnectionMgr，接上注册/登录落库；2026-12-09 补 BLOB 头像列；2026-12-10 补 9.5 UnsafeWrap 零拷贝与两种 BLOB 读法"
 status: active
 ---
 
@@ -299,6 +299,34 @@ byte[] data2 = ms.ToArray();     // ← 用 ms 的结果，不是 buffer
 | `BLOB` | 64 KB | ⚠️ 简单头像能进，复杂头像 `Data too long for column` |
 | `MEDIUMBLOB` | 16 MB | ✓ 推荐 |
 | `LONGBLOB` | 4 GB | 过度 |
+
+### 9.5 零拷贝的两面：`UnsafeWrap` vs `ToByteArray`（2026-12-10 补）
+
+同一个 `MySQLConnectionMgr.cs` 里，写库用 `ToByteArray()`、读库用 `UnsafeWrap`，两个方向两种语义：
+
+```csharp
+// 写：ByteString → byte[]，拷贝
+mySqlCommand.Parameters.AddWithValue("@headData", accountData.HeadData.ToByteArray());
+
+// 读：byte[] → ByteString，不拷贝（共享内存）
+accountData.HeadData = UnsafeByteOperations.UnsafeWrap(buffer.AsMemory(0, (int)dataSize));
+```
+
+`UnsafeByteOperations.UnsafeWrap` 的语义是**让 `ByteString` 直接引用你给的那段内存**，零分配、零复制。代价是三条：
+
+1. **切片必须精确**：`AsMemory(0, len)` 而不是 `AsMemory()`。wrap 整块 1MB 预分配数组 → `ByteString.Length` 就是 1MB，protobuf 序列化、网络包、`INSERT` 全按 1MB 走，而真正有效的头像只有几十 KB。
+2. **数组之后不能改写/复用**：`ByteString` 本是 immutable 类型，`UnsafeWrap` 打破了这条契约。若这块 buffer 被 `ArrayPool` 归还、或被下一次 `GetBytes` 覆盖写，手里的 `ByteString` 内容会跟着变，且没有任何异常。
+3. **生命周期被拉长**：wrap 一个 1MB 局部数组，等于让这 1MB 跟着 `ByteString` 活到它被回收——若是池化数组，池子直接被占死。
+
+**选型口诀**：出站/短命数据用 `ByteString.CopyFrom(byte[])` 或 `ToByteArray()`（安全，小数组分配便宜）；入站大 BLOB（> 85KB，必然进 LOH）才用 `UnsafeWrap`，且必须精确切片 + 保证该数组专属于这条 `ByteString`。
+
+```csharp
+// 推荐：探长度 → 精确分配 → 精确 wrap，三处长度对齐
+long len = reader.GetBytes(ordinal, 0, null, 0, 0);
+byte[] data = new byte[len];
+reader.GetBytes(ordinal, 0, data, 0, (int)len);
+accountData.HeadData = UnsafeByteOperations.UnsafeWrap(data.AsMemory(0, (int)len));
+```
 
 ---
 

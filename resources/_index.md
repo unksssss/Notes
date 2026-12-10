@@ -1,7 +1,7 @@
 ---
 title: resources index
 type: index
-updated: "2026-12-09"
+updated: "2026-12-10"
 ---
 
 # Resources

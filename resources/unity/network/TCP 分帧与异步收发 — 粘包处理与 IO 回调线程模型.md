@@ -3,9 +3,9 @@ title: "TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型"
 type: resource
 tags: [unity, 网络, unity面试, Socket, TCP, 粘包, 分帧, 线程模型, protobuf]
 created: "2026-12-02"
-updated: "2026-12-08"
+updated: "2026-12-10"
 status: active
-summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）；2026-12-07 补 protobuf 信封（`BaseMessage{type,payload}`）、协议号全局唯一 vs 双端镜像、递归拆包的三处坑（上界 / 半包守卫 / `Array.Copy` 长度）与收包轮询反模式。"
+summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）；2026-12-07 补 protobuf 信封（`BaseMessage{type,payload}`）、协议号全局唯一 vs 双端镜像、递归拆包的三处坑（上界 / 半包守卫 / `Array.Copy` 长度）与收包轮询反模式；2026-12-10 补 9.11「半包被 return 丢掉 → 整条流错位」与 `Receive` 第三参必须是剩余空间（两端不对称）。"
 source: "2026-12-02 Empty 客户端 ClientSocket.cs + EmptyServer ClientController.cs 实战复盘"
 related: ["[[TCP 与 UDP 的区别与游戏选型]]", "[[Socket 通讯与心跳重连机制]]", "[[Unity线程模型 — 子线程为什么不能碰Transform]]"]
 ---
@@ -374,6 +374,68 @@ readIndex = (readIndex + headLen + msgLen) % capacity; // 推进读指针，无�
 | 适用 | 低频消息、原型期 | 高频小包、长连接、GC 敏感 |
 
 ⚠️ **易错点**：① 满空判定必须留一格，或者额外维护 `count` 字段；② 扩容搬移要按**逻辑顺序**而不是物理下标顺序，绕回的那段别漏；③ `ReadInt32BigEndianAt` 遇到「长度头跨环尾」要分两次读、拼起来，不能一次 `BitConverter`；④ 消费者的 `HandleMessage` 若把这段字节**存起来异步用**，仍然要 copy——零分配只在「同步消费完就丢」时成立。
+
+### 9.11 半包被 `return` 丢掉，以及 `Receive` 第三参（2026-12-10 补）
+
+**症状**：客户端 `UnPackage` 加了"半包保护"，日志显示收到 1200 字节，然后什么都没发生，之后的每条消息都解析失败。
+
+```csharp
+private void UnPackage(byte[] _buffers, int len)
+{
+    byte[] allbytes = new byte[len];
+    Array.Copy(_buffers, allbytes, len);          // 只搬这一轮收到的 len 字节
+    int msgLength = ProtobufferTool.DeSerializeInt(head);
+
+    if (allbytes.Length < msgLength + headLen)
+    {
+        return;      // ⚠️ 这 len 字节已经不在内核缓冲里了
+    }
+    ...
+}
+```
+
+**根因**：`Socket.Receive` 是**消费式**的——它把字节从内核接收缓冲搬进你的数组，返回多少就消费多少，**再也不会给你第二次**。"长度不够就先返回，等下次"这个判断本身没错，错在**没有把那半包留在自己手里**：`allbytes` 是局部数组，`return` 之后连引用都没了。
+
+后果不是"这条消息丢了"，而是**整条流从此错位**：下一次 `Receive` 拿到的是这条消息的**中段**，把这几个字节当前 4 字节长度头去解析，读出一个随机长度，再按这个长度切——切出来的每一包都是垃圾。
+
+**正解**：半包必须进入**累积缓冲**，而不是丢弃。最小实现：
+
+```csharp
+private readonly List<byte> _pending = new();   // 或 MemoryStream / 环形缓冲
+
+private void OnReceive(byte[] chunk, int len)
+{
+    _pending.AddRange(new ArraySegment<byte>(chunk, 0, len));   // ① 先攒着，不解析
+    while (true)
+    {
+        if (_pending.Count < headLen) return;                    // 头都不全，等
+        int msgLen = ReadInt32BigEndian(_pending, 0);
+        if (_pending.Count < headLen + msgLen) return;            // 体不全，等
+        HandleMessage(_pending, headLen, msgLen);                 // ② 够一包就消费一包
+        _pending.RemoveRange(0, headLen + msgLen);                // ③ 从头部消费，尾部保留
+    }
+}
+```
+
+三条不变量：① **收到就先攒，解析永远在攒之后**；② `while` 而不是 `if`——一次 `Receive` 可能带来多包（粘包）；③ **只从头部消费**，剩余字节原样留到下一轮（这是"尾部追加 + 头部消费"的全部含义）。`List<byte>.RemoveRange(0, n)` 每次都搬移剩余字节，量大就换环形缓冲（9.7）。
+
+**另一半：`Receive` 的第三参不是缓冲大小**
+
+```csharp
+// ❌ 服务端 2026-12-09 的写法：第三参传内核缓冲大小，跟目标数组毫无关系
+recieveLength = client.Receive(buffer, index, client.ReceiveBufferSize, SocketFlags.None);
+index += recieveLength;
+
+// ✅ 2026-12-10 修法：第三参 = 目标数组还能写多少
+recieveLength = client.Receive(buffer, index, buffer.Length - index, SocketFlags.None);
+index += recieveLength;
+```
+
+签名是 `Receive(byte[] buffer, int offset, int size, SocketFlags)`：`offset` 是**往哪写**，`size` 是**这次最多写多少**，返回值才是实际读到多少。语义上必须满足 `offset + size <= buffer.Length`，否则直接抛 `ArgumentOutOfRangeException`。
+
+配合 `while (client.Available > 0)` 使用时还有第二个坑：**`Available` 只是"当前已到达的字节数"，不是消息总长**。用它在同一个 buffer 上连续 `Receive`，一旦对端发来的总量超过 `buffer.Length`，`index` 就会顶到边界——此时要么扩容 buffer，要么把 `index` 换成累积缓冲（推荐后者，`buffer` 固定大小 + 外部累积，边界永远可控）。
+
+⚠️ **两端不对称是最隐蔽的 bug 源**：2026-12-10 服务端改对了第三参，客户端 `ClientSocket` 仍是 `clientSocket.ReceiveBufferSize`，同一条协议在两端跑的是两套边界假设。改这类底层收发，必须两端同时改 + 同时测。
 
 ## 十、面试延伸
 
