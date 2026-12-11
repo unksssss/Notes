@@ -3,9 +3,9 @@ title: "MySQL 索引与事务 — B+树、回表与隔离级别"
 type: resource
 tags: [csharp, mysql, 数据库, 面试]
 created: "2026-12-08"
-updated: "2026-12-08"
+updated: "2026-12-11"
 status: active
-summary: "InnoDB 为什么用 B+ 树（矮胖、范围查询友好、叶子双向链）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与失效场景；ACID 靠 undo/redo log、锁 + MVCC；四隔离级别与脏读/不可重复读/幻读；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 MySQLConnectionMgr 手算 lastID+1 的并发竞态"
+summary: "InnoDB 为什么用 B+ 树（矮胖、范围查询友好、叶子双向链）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与失效场景；ACID 靠 undo/redo log、锁 + MVCC；四隔离级别与脏读/不可重复读/幻读；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 MySQLConnectionMgr 手算 lastID+1 的并发竞态；**好友关系建模**——每用户一张表 vs 单表复合主键、表名不能参数化、DDL 隐式提交使「插入 + 建表」无法同事务、`ExecuteNonQuery` 返回值不能当成功判据"
 source: "unitykit《数据库与存储》面试题；xirain《数据库面试题 — 从索引原理到分布式存储的深度问答》；OfferGo《SQL与数据库面试全指南》"
 related: ["[[MySQL 数据访问 — MySqlConnector 连接池与参数化查询]]", "[[List Capacity 与 Count — 环形索引的经典误用]]"]
 ---
@@ -127,7 +127,104 @@ insert ... values (@id, ...) with @id = lastID+1;
 2. `UserName` 加**唯一索引**，把「重复注册」变成数据库层的最后一道防线（即使业务层判重有漏洞也挡得住）；
 3. 需要多步原子操作时用 `BeginTransaction()` / `Commit()` / `Rollback()`，别让两条连接各干一半。
 
-## 六、面试延伸
+## 六、好友关系建模：每用户一张表 vs 单表（2026-12-11 补）
+
+2026-12-11 的 `AddFriend` 落了「每用户建一张好友表」：
+
+```csharp
+string sql = $"create table `{account}` (id INT PRIMARY KEY AUTO_INCREMENT," +
+             $"friendAccount VARCHAR(255), state INT, creatTime DATETIME)";
+```
+
+表名 = 账号名，表数 = 用户数。这个设计在真实项目里几乎只在一种场景出现：**按时间/租户切分的日志或分区表**（MySQL 原生 `PARTITION BY` 的本质也是单表多物理文件，逻辑上仍是一张表）。好友关系不属于这一类。
+
+### 6.1 两种模型对照
+
+| 维度 | 每用户一张表 | 单表 `friend(self_account, target_account, state, create_time)` |
+| --- | --- | --- |
+| 表数量 | = 用户数（10 万用户 10 万张表） | 1 |
+| 双向查询「我和他是不是好友」 | 查两张表，在内存里对 | 一次 `where a=? and b=?`（或 `in`） |
+| 「我的好友列表」 | 查一张表 | `where self_account=?`（复合主键最左前缀命中） |
+| 统计（总关系数 / 平均好友数） | 遍历 `information_schema` + 逐表 `count(*)` | `select count(*) group by self_account` |
+| 加索引 | 每张表单独 `ALTER`，10 万次 DDL | 一次 |
+| 备份 / 迁移 / 分库分表 | 表清单本身就是状态 | 常规 |
+| 表名注入面 | **表名不能参数化 → 只能白名单** | 表名是常量，零注入面 |
+| 元数据锁 | 大量 DDL 撞 `metadata lock`，DDL 还会阻塞同表查询 | 无 |
+
+**表名不能参数化的原因**：`@table` 在预编译语句里是**字符串字面量**，`select * from @t` 会被当成「从一张名字叫 `@t` 的表查」而不是替换标识符。标识符（库/表/列名）走的是 SQL 语法层，参数走的是数据层，两者不通。所以拼接表名时唯一可靠的防线是**白名单校验**（`^[A-Za-z0-9_]+$`），反引号只能防「撞关键字」，防不住「账号名里自带反引号」的 breakout。
+
+### 6.2 推荐的单表 DDL
+
+```sql
+create table friend (
+  self_account   varchar(64) not null,
+  target_account varchar(64) not null,
+  state          tinyint     not null default 0,   -- 0=Pending 1=Accepted 2=Blocked
+  create_time    datetime    not null,
+  update_time    datetime    not null,
+  primary key (self_account, target_account),      -- 天然防重复 + 最左前缀查「我的好友」
+  key idx_target (target_account)                  -- 反查「谁加了我」
+) engine=InnoDB;
+```
+
+复合主键 `(self_account, target_account)` 一次解决三件事：**唯一性**（同一对关系不会重复插入）、**查询**（`where self_account=?` 直接走聚簇索引）、**幂等**（重复加好友用 `insert ... on duplicate key update` 就够，不需要先 `select` 判存在）。
+
+### 6.3 事务边界：双向写必须原子
+
+```csharp
+// ❌ 2026-12-11 的写法：同一连接，两次写，没有事务
+if (IsFriendExist(self, target)) result += UpdateFriendTabel(conn, self, target);
+else                             result += InsertFriend(conn, self, target);
+if (IsFriendExist(target, self)) result += UpdateFriendTabel(conn, target, self);
+else                             result += InsertFriend(conn, target, self);
+```
+
+第一次写成功、第二次抛异常（连接断、锁等待超时、表不存在）→ **单向好友**：我列表里有他，他列表里没我。数据库完全合法，没有任何约束能发现这种不一致。
+
+```csharp
+// ✅ 一个事务包住两步
+using var tx = connection.BeginTransaction();
+try
+{
+    UpsertFriend(connection, tx, friend.SelfAccount,   friend.TargetAccount);
+    UpsertFriend(connection, tx, friend.TargetAccount, friend.SelfAccount);
+    tx.Commit();
+}
+catch { tx.Rollback(); throw; }
+```
+
+`UpsertFriend` 内部一条语句即可（有了复合主键）：
+
+```sql
+insert into friend (self_account, target_account, state, create_time, update_time)
+values (@self, @target, 0, now(), now())
+on duplicate key update update_time = now();     -- 注意：不要动 create_time
+```
+
+顺带修掉今天另一个问题：`UpdateFriendTabel` 把 `creatTime` 覆盖成 `DateTime.Now`，原始加好友时间永久丢失。「创建时间只在插入时写、更新时间只在更新时写」是审计字段的基本纪律。
+
+### 6.4 DDL 隐式提交：建表不能和插入同事务
+
+MySQL 的 `CREATE TABLE` / `ALTER TABLE` / `DROP TABLE` 都是 **DDL，会隐式提交当前事务**（无法回滚）。所以「注册时插入账号 + 建好友表」这两步**不可能放进同一个事务**：
+
+```csharp
+int result = RegisterAccount(accountdata);          // 插入成功
+tips.Success = true;                                 // 已经告诉用户成功
+result = CtreaFriendTable(accountdata.Account);      // 建表失败 → 半成品账号
+```
+
+这个账号此后每次加好友都会 `Table 'xxx' doesn't exist`。在「每用户建表」模型下这是**无法用事务修复**的结构性缺陷；换成单表后，问题自动消失（不需要建表）。如果暂时不改模型，退路是：注册只做插入，建表放到「登录时惰性执行 `create table if not exists`」，失败可重试。
+
+### 6.5 `ExecuteNonQuery` 的返回值不是「成功/失败」
+
+`AddFriend` 注释写「`result == 2` 表示双方表格均更新成功」，实现是两次 `ExecuteNonQuery` 返回值相加。两个问题：
+
+1. `INSERT` 通常返回 1，但 `UPDATE` 命中而**值未变化**时可能返回 0（changed rows 语义，取决于 `UseAffectedRows` / `CLIENT_FOUND_ROWS` 是否开启）→ 好友已存在且 `state` 本来就是 0 时，两边都返回 0，`result = 0`，误判失败。
+2. 调用方 `OnAddFriend` 用的是 `r > 0` 判成功 → 只有一边写成功也报「添加成功」，与注释的 `== 2` 直接矛盾。
+
+**结论**：受影响行数只能回答「有几行被处理了」，回答不了「业务是否成功」。成功判据应该是**事务提交是否抛异常**，而不是数字。若确实需要区分「新增」与「已存在」，让方法返回枚举而不是 `int` 相加。
+
+## 七、面试延伸
 
 1. **B+ 树和 B 树的区别？** 非叶子存不存数据、叶子有没有链表、范围查询效率。
 2. **聚簇索引为什么只能有一个？** 数据行本身只能按一种顺序物理存放。
@@ -135,7 +232,7 @@ insert ... values (@id, ...) with @id = lastID+1;
 4. **`undo log` 和 `redo log` 分别管什么？** undo 管回滚 + MVCC 版本链；redo 管崩溃恢复（物理日志，循环写）；binlog 管主从复制（逻辑日志，追加写）。
 5. **慢查询怎么查？** 开 `slow_query_log` → `EXPLAIN` 看 type/key/rows/Extra → 加索引或改写 SQL → 必要时分库分表。
 
-## 七、自测三问
+## 八、自测三问
 
 1. 联合索引 `(UserName, Nickname)`，`where Nickname='x'` 用得上吗？`where UserName='a' and Nickname='x'` 呢？
 2. 你的 `select * from account where UserName=@u` 在 100 万行表上为什么慢？说出 `EXPLAIN` 里会看到什么、怎么改。

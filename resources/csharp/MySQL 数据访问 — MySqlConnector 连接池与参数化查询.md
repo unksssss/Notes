@@ -3,8 +3,8 @@ title: "MySQL 数据访问 — MySqlConnector 连接池与参数化查询"
 type: resource
 tags: [csharp, database, mysql, network, security]
 created: "2026-12-08"
-updated: "2026-12-10"
-source: "灯皇 2026-12-08 在 EmptyServer 新建 MySQLConnectionMgr，接上注册/登录落库；2026-12-09 补 BLOB 头像列；2026-12-10 补 9.5 UnsafeWrap 零拷贝与两种 BLOB 读法"
+updated: "2026-12-11"
+source: "灯皇 2026-12-08 在 EmptyServer 新建 MySQLConnectionMgr，接上注册/登录落库；2026-12-09 补 BLOB 头像列；2026-12-10 补 9.5 UnsafeWrap 零拷贝与两种 BLOB 读法；2026-12-11 补 3.1 标识符不能参数化（表名白名单）与拼接缺空格的 1064"
 status: active
 ---
 
@@ -89,6 +89,30 @@ using (MySqlCommand cmd = new MySqlCommand(sql, conn))
 
 1. **类型由 C# 值推断**，不是由列定义推断。传 `int` 走 `INT`、传 `string` 走 `VARCHAR`（MySqlConnector 会推断长度）；但 `DateTime` 可能被推断成 `DATETIME` 而列是 `DATE`，隐式转换会让**索引失效**（对列做函数/转换 = 无法走索引）。
 2. **`string` 长度推断不准**：值长度决定参数长度，同一语句不同长度会生成不同的预处理计划，**plan cache 命中率下降**。规范做法是显式指定 `MySqlDbType` + `Size`。
+
+### 3.1 标识符不能参数化：表名/列名只能白名单（2026-12-11 补）
+
+参数化保护的是**数据层**（值），保护不了**语法层**（库名、表名、列名、排序字段）：
+
+```csharp
+// ❌ 拼表名 —— 这是今天 AddFriend / IsFriendExist 的实际写法
+string sql = $"select * from {selfAccount} where friendAccount = @friendAccount";
+```
+
+`@selfAccount` 在这里是**标识符位置**，`select * from @t` 会被解析成「从一张名叫 `@t` 的表查」，而不是替换成账号名。所以标识符只能拼接，拼接就必须**白名单**：
+
+```csharp
+private static readonly Regex SafeIdent = new(@"^[A-Za-z0-9_]{1,64}$", RegexOptions.Compiled);
+
+if (!SafeIdent.IsMatch(selfAccount))
+    throw new ArgumentException($"非法账号名: {selfAccount}", nameof(selfAccount));
+
+string sql = $"select * from `{selfAccount}` where friendAccount = @friendAccount";
+```
+
+反引号解决的是「账号名撞上 `select` / `order` 这类关键字」，**不解决**「账号名里自带反引号」——`a``; drop table account; --` 依然 breakout。白名单才是边界。更彻底的做法是让表名变成常量（好友关系用单表模型，见 [[MySQL 索引与事务 — B+树、回表与隔离级别]] 第六节），拼接面直接归零。
+
+**附带一个纯文本坑**：字符串插值拼 SQL，编译器不解析 SQL，**少一个空格完全合法**。今天 16:57 的版本是 `$"select * from{selfAccount} where ..."`，拼出来是 `select * fromzhangsan where ...` → MySQL 报 `1064 (42000) syntax error`；而错误又被 `catch { Console.WriteLine(e); throw; }` 打到控制台后重抛，客户端只看到「连接被关闭」。一处空格，要靠三个环节的日志才拼得出真相。防御：分行拼 + `string.Join(" ", ...)`，或启动时把关键 SQL 走一次 `PREPARE` 做语法自检。
 
 ---
 

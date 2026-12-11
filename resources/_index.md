@@ -1,7 +1,7 @@
 ---
 title: resources index
 type: index
-updated: "2026-12-10"
+updated: "2026-12-11"
 ---
 
 # Resources
@@ -147,8 +147,8 @@ updated: "2026-12-10"
 | File | Summary |
 | --- | --- |
 | [[Boehm GC 保守式垃圾回收原理]] | Unity Mono 使用的 Boehm GC 是保守式(Conservative)GC，不精确追踪引用，而是扫描堆栈内存判断指针；内存碎片危害与缓解（分代/对象池/LOH）；**「假指针」= 栈上整数恰好等于堆内地址 → 宁可错留不可错杀（漏回收不误回收）**；为什么保守式做不了分代（没有精确类型元数据 → write barrier 无从下手、不能移动对象）+ 增量 GC 是它唯一的「分帧」手段；`GC.Collect()` 为什么在 Unity 被劝退（同步全扫尖峰、清不掉假指针、打断增量节奏、堆不退还 OS） |
-| [[MySQL 索引与事务 — B+树、回表与隔离级别]] | InnoDB 为什么用 B+ 树（非叶只存键→矮树高少 IO、叶子双向链→范围查询友好）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与四类失效场景；ACID 靠 undo/redo log + 锁/MVCC；脏读/不可重复读/幻读与四隔离级别；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 `MySQLConnectionMgr` 手算 `lastID+1` 的 read-modify-write 竞态与 `AUTO_INCREMENT` + 唯一索引正解 |
-| [[MySQL 数据访问 — MySqlConnector 连接池与参数化查询]] | `new MySqlConnection(cs)` 是「从池里借逻辑连接」而非建连；连接串四参数语义（**`Min Pool Size` 是首次 Open 预建数、不是保活数**；`Max Pool Size` 打满后是**阻塞排队**而非拒绝）；三层 `using` 与「**Reader 未关连接回不了池**」；参数化防注入的真实原理（语句结构先编译、参数后到）+ `AddWithValue` 两个隐性代价（类型靠 C# 值推断致索引失效 / string 长度推断致 plan cache 命中率下降）；**手算 `lastID+1` 的四个问题**（thread-per-client 并发竞态撞主键 / `select *` 全表扫 / 两条连接非原子 / 删尾复用 ID）与 `AUTO_INCREMENT` + `LastInsertedId` 正解；登录「取回 C# 比对」vs「SQL 条件比对」六维对照；密码明文 → PBKDF2/BCrypt/Argon2 + `FixedTimeEquals`；同步查库阻塞接收线程的连锁后果 |
+| [[MySQL 索引与事务 — B+树、回表与隔离级别]] | InnoDB 为什么用 B+ 树（非叶只存键→矮树高少 IO、叶子双向链→范围查询友好）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与四类失效场景；ACID 靠 undo/redo log + 锁/MVCC；脏读/不可重复读/幻读与四隔离级别；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 `MySQLConnectionMgr` 手算 `lastID+1` 的 read-modify-write 竞态与 `AUTO_INCREMENT` + 唯一索引正解；**好友关系建模**（每用户一张表 vs 单表复合主键 `(self_account,target_account)` 七维对照、表名不能参数化只能白名单、**DDL 隐式提交**使「插入账号 + 建表」无法同事务 → 半成品账号、双向写无事务 → 单向好友、`ExecuteNonQuery` 返回的是受影响行数不是成功判据） |
+| [[MySQL 数据访问 — MySqlConnector 连接池与参数化查询]] | `new MySqlConnection(cs)` 是「从池里借逻辑连接」而非建连；连接串四参数语义（**`Min Pool Size` 是首次 Open 预建数、不是保活数**；`Max Pool Size` 打满后是**阻塞排队**而非拒绝）；三层 `using` 与「**Reader 未关连接回不了池**」；参数化防注入的真实原理（语句结构先编译、参数后到）+ `AddWithValue` 两个隐性代价（类型靠 C# 值推断致索引失效 / string 长度推断致 plan cache 命中率下降）；**手算 `lastID+1` 的四个问题**（thread-per-client 并发竞态撞主键 / `select *` 全表扫 / 两条连接非原子 / 删尾复用 ID）与 `AUTO_INCREMENT` + `LastInsertedId` 正解；登录「取回 C# 比对」vs「SQL 条件比对」六维对照；密码明文 → PBKDF2/BCrypt/Argon2 + `FixedTimeEquals`；同步查库阻塞接收线程的连锁后果；**标识符不能参数化**（表名/列名走语法层，`select * from @t` 不替换标识符 → 只能白名单 `^[A-Za-z0-9_]+$`，反引号防不住自带反引号的 breakout）+ 字符串插值拼 SQL 少一个空格编译器不报、MySQL 报 1064 的三环节排查 |
 | [[C# foreach 与枚举器零分配]] | foreach 的 GC 真相：数组 for 展开零分配、List<T> struct 枚举器不走接口零分配、接口接收枚举器即装箱、yield 状态机分配 |
 | [[C# 闭包与委托 — 隐藏类与 GC 陷阱]] | 闭包=编译器为捕获变量的匿名方法生成隐藏类（c__DisplayClassX），捕获变量搬字段、存活期=委托引用存活期 → 静态/事件订阅拴住 this=泄漏；每帧 new 捕获型 lambda=持续 GC Alloc（Day 36 面经） |
 | [[List Capacity 与 Count — 环形索引的经典误用]] | `List<T>.Capacity` 是内部数组长度、`Count` 才是元素个数，只在「刚好填满」时相等；环形索引 `(i + dir + n) % n` 的 n 必须是 `Count` —— 用 `Capacity` 当模数时 `Count < Capacity` 会算出越界下标（`Empty` 项目「捡一把枪按滚轮切枪必崩」实况）；附 `new List<T>(2)` 不建元素、`RemoveAt(0)` 是 O(n) 搬移（尾部交换 + 弹尾才是 O(1)）、循环里 `Contains` 退化 O(n²)；面试延伸：扩容为什么 2 倍、Capacity 能不能设 0 |
