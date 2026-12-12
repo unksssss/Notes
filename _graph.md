@@ -298,3 +298,5 @@ TF-IDF weighted (rare tags + content overlap score higher):
 
 | [[奥赛组队]] | [[整数优先队列]] | related |
 | [[奥赛组队]] | [[小红闯关]] | related |
+
+| [[数对的最大公约数之和]] | [[奥赛组队]] | related |
