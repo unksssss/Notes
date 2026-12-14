@@ -470,6 +470,8 @@ public void SendClient(byte[] bytes)
 3. **回包出口打日志校验**：打印 `msg.Length`（正文）与 `package.Length`（含头），至少能一眼看出「发的是没头的」。
 4. 客户端 `UnPackage` 对 `msgLength` 做上界校验（例如 `> 10 * 1024 * 1024` 直接判流损坏并重连），不要拿一个随机数去 `new byte[msgLength]`。
 
+**后续（同日 20:46）**：`OnSendAddGetFriends` 已改回 `SendToClient(msg)`，`ClientController` 里 JSON 时代的 5 个方法（含两个 `SendClient` 重载）统一挂了 `[Obsolete]`。⚠️ 只标特性没删代码，误用只是 CS0618 警告；要让它真拦住，得删掉或 `#pragma warning error`。
+
 ---
 
 ## 十、面试延伸
