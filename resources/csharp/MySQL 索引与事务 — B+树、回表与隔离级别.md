@@ -3,9 +3,9 @@ title: "MySQL 索引与事务 — B+树、回表与隔离级别"
 type: resource
 tags: [csharp, mysql, 数据库, 面试]
 created: "2026-12-08"
-updated: "2026-12-11"
+updated: "2026-12-14"
 status: active
-summary: "InnoDB 为什么用 B+ 树（矮胖、范围查询友好、叶子双向链）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与失效场景；ACID 靠 undo/redo log、锁 + MVCC；四隔离级别与脏读/不可重复读/幻读；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 MySQLConnectionMgr 手算 lastID+1 的并发竞态；**好友关系建模**——每用户一张表 vs 单表复合主键、表名不能参数化、DDL 隐式提交使「插入 + 建表」无法同事务、`ExecuteNonQuery` 返回值不能当成功判据"
+summary: "InnoDB 为什么用 B+ 树（矮胖、范围查询友好、叶子双向链）；聚簇索引叶子存整行 vs 二级索引叶子存主键 → 回表与覆盖索引；联合索引最左前缀与失效场景；ACID 靠 undo/redo log、锁 + MVCC；四隔离级别与脏读/不可重复读/幻读；InnoDB RR 用 MVCC（快照读）+ Next-Key Lock（当前读）压幻读；对照 MySQLConnectionMgr 手算 lastID+1 的并发竞态；**好友关系建模**——每用户一张表 vs 单表复合主键、表名不能参数化、DDL 隐式提交使「插入 + 建表」无法同事务、`ExecuteNonQuery` 返回值不能当成功判据；2026-12-14 补 6.6 好友状态机（0 待同意 / 1 已同意）——`AgreeAddFriend` 仍是两条 `UPDATE` 无事务、不校验状态迁移、拒绝分支无落库。"
 source: "unitykit《数据库与存储》面试题；xirain《数据库面试题 — 从索引原理到分布式存储的深度问答》；OfferGo《SQL与数据库面试全指南》"
 related: ["[[MySQL 数据访问 — MySqlConnector 连接池与参数化查询]]", "[[List Capacity 与 Count — 环形索引的经典误用]]"]
 ---
@@ -223,6 +223,40 @@ result = CtreaFriendTable(accountdata.Account);      // 建表失败 → 半成�
 2. 调用方 `OnAddFriend` 用的是 `r > 0` 判成功 → 只有一边写成功也报「添加成功」，与注释的 `== 2` 直接矛盾。
 
 **结论**：受影响行数只能回答「有几行被处理了」，回答不了「业务是否成功」。成功判据应该是**事务提交是否抛异常**，而不是数字。若确实需要区分「新增」与「已存在」，让方法返回枚举而不是 `int` 相加。
+
+### 6.6 好友状态机：0 待同意 / 1 已同意，`AgreeAddFriend` 仍是两连 UPDATE 无事务（2026-12-14 补）
+
+`AddFriend` 不再直接成为好友，而是双向各插一行 `state = 0`（待同意）；对方点「同意」走 `AgreeAddFriend`，把两张表的 `state` 改成 1：
+
+```csharp
+public int AgreeAddFriend(FindFriend findFriend)
+{
+    int result = 0;
+    using (MySqlConnection connection = new(connectionString))
+    {
+        connection.Open();                                        // ⚠️ 仍然没有 BeginTransaction
+        result += UpdateFriendTabel(connection, findFriend.SelfAccount, findFriend.TargetAccount, 1);
+        result += UpdateFriendTabel(connection, findFriend.TargetAccount, findFriend.SelfAccount, 1);
+    }
+    return result;
+}
+```
+
+对比 6.3 / 6.5，同一个病换了层皮：
+
+1. **无事务**：两条 `UPDATE` 分处两次 `ExecuteNonQuery`，第二条失败（连接断、锁超时）→ 一边是好友一边不是，而调用方已经拿到异常或错误数字。一条 SQL 就能原子完成的事被拆成了两条：
+   ```sql
+   update friend set state = 1, update_time = now()
+   where state = 0 and ((self_account = @a and target_account = @b)
+                     or (self_account = @b and target_account = @a));
+   -- 期望受影响 2 行；单条 UPDATE 本身是原子的
+   ```
+2. **`result == 2` 又不成立**：如果本来就是 1（重复点同意），`UPDATE ... set state=1` 值没变，按 changed-rows 语义返回 0 → `result == 0` → 回包「添加失败」。**幂等操作必须接受「已是目标状态」为成功**，判据应是「状态确实是 1」或「事务没抛异常」，不是行数。
+3. **没有状态迁移校验**：`where friendAccount = @target` 没带 `and state = 0`，也没有校验请求确实存在。任何人构造一个 `AgreeAddFriend(SelfAccount=A, TargetAccount=B)` 就能把 A、B 直接改成好友（鉴权问题：`SelfAccount` 应该由服务端从会话里取，不能信客户端传的）。
+4. **拒绝分支没有落库**：客户端弹窗「是否同意」的「否」是空分支，状态永远停在 0 → 列表里永远挂着这条申请。状态机要有终态：`0 待同意 / 1 已同意 / 2 已拒绝`，拒绝走 `where state = 0` 更新为 2，之后再次申请再改回 0。
+5. **`GetAddFriends(selfAccount, state)` 按状态查**：`select * from {selfAccount} where state = @state`，没有 `order by`（顺序未定义），且表名仍是字符串插值（6.1 / 6.3 的老问题）。
+
+**小结**：状态字段（state）是把「关系」变成可审计、可幂等、可重试的关键；配套要求是——每次状态迁移带上前置状态条件（乐观锁/条件更新）、迁移本身放进单条 SQL 或事务、`UPDATE` 的返回值用来判断「有没有从旧状态迁走」而不是「成没成功」。
 
 ## 七、面试延伸
 

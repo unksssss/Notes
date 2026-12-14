@@ -3,9 +3,9 @@ title: "TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型"
 type: resource
 tags: [unity, 网络, unity面试, Socket, TCP, 粘包, 分帧, 线程模型, protobuf]
 created: "2026-12-02"
-updated: "2026-12-10"
+updated: "2026-12-14"
 status: active
-summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）；2026-12-07 补 protobuf 信封（`BaseMessage{type,payload}`）、协议号全局唯一 vs 双端镜像、递归拆包的三处坑（上界 / 半包守卫 / `Array.Copy` 长度）与收包轮询反模式；2026-12-10 补 9.11「半包被 return 丢掉 → 整条流错位」与 `Receive` 第三参必须是剩余空间（两端不对称）。"
+summary: "TCP 是字节流，`Send` 的边界不等于 `Receive` 的边界——分帧是应用层的活。四种边界错位（半包 / 粘包 / 叠加 / 零长度即对端关闭）；三种划界方案与为什么游戏选长度前缀；长度前缀的完整实现（发包加头 + 收包累积缓冲区 `while` 拆包）；APM 异步回调跑在线程池，Unity 侧必须入队 + 主线程泵；服务端 thread-per-client 的真实代价；2026-12-02 Empty 项目里 4 个实证错误（`GetString` 漏 length、`TrimEnd` 丢返回值、`Thread.Sleep(50)` 当分帧、`catch { i-- }` 死循环）；2026-12-07 补 protobuf 信封（`BaseMessage{type,payload}`）、协议号全局唯一 vs 双端镜像、递归拆包的三处坑（上界 / 半包守卫 / `Array.Copy` 长度）与收包轮询反模式；2026-12-10 补 9.11「半包被 return 丢掉 → 整条流错位」与 `Receive` 第三参必须是剩余空间（两端不对称）；2026-12-14 补 9.12 同一会话里两套发送函数 `SendToClient`（封包）vs `SendClient`（不封包）导致回包缺 4 字节长度头。"
 source: "2026-12-02 Empty 客户端 ClientSocket.cs + EmptyServer ClientController.cs 实战复盘"
 related: ["[[TCP 与 UDP 的区别与游戏选型]]", "[[Socket 通讯与心跳重连机制]]", "[[Unity线程模型 — 子线程为什么不能碰Transform]]"]
 ---
@@ -436,6 +436,41 @@ index += recieveLength;
 配合 `while (client.Available > 0)` 使用时还有第二个坑：**`Available` 只是"当前已到达的字节数"，不是消息总长**。用它在同一个 buffer 上连续 `Receive`，一旦对端发来的总量超过 `buffer.Length`，`index` 就会顶到边界——此时要么扩容 buffer，要么把 `index` 换成累积缓冲（推荐后者，`buffer` 固定大小 + 外部累积，边界永远可控）。
 
 ⚠️ **两端不对称是最隐蔽的 bug 源**：2026-12-10 服务端改对了第三参，客户端 `ClientSocket` 仍是 `clientSocket.ReceiveBufferSize`，同一条协议在两端跑的是两套边界假设。改这类底层收发，必须两端同时改 + 同时测。
+
+### 9.12 同一个类里两套发送函数：`SendToClient` 封包，`SendClient` 不封包（2026-12-14 补）
+
+**症状**：`GetAddFriends`（207/107，拉取待同意的好友申请）这条协议客户端永远收不到正常回包——服务端日志显示「发送成功」，客户端要么卡在半包判断里，要么解出随机长度。
+
+**根因**：`ClientController` 里同时存在两个发送入口，名字只差一个 `To`，语义完全不同：
+
+```csharp
+// ① Protobuf 协议用：先加 4 字节长度头，再 Send —— 正确
+public void SendToClient(byte[] bytes)
+{
+    byte[] package = Package(bytes);   // 头(4) + 正文
+    client.Send(package);
+    Thread.Sleep(100);
+}
+
+// ② JSON 时代遗留：裸 Send，什么都不加 —— 走它 = 丢长度头
+public void SendClient(byte[] bytes)
+{
+    int msgLength = client.Send(bytes);
+    Console.WriteLine("服务端发送给客户端,发送成功,长度:" + msgLength);
+    Thread.Sleep(50);
+}
+```
+
+`OnSendAddGetFriends` 里写的是 `clientController.SendClient(msg)`，其余 4 个 `OnSend*` 全是 `SendToClient`。客户端 `UnPackage` 把回包的前 4 个字节当长度头读——那 4 字节其实是 protobuf 正文（`BaseMessage` 的 tag/type），解出一个离谱的 `msgLength` → `allbytes.Length < msgLength + headLen` 直接 `return`，整条流从此错位（叠加 9.11 的半包丢弃问题）。
+
+**防御**：
+
+1. **同一语义只留一个入口**。JSON 版函数在迁移到 protobuf 后应该删掉，或改名为 `SendRawJson` 并加 `[Obsolete]`；留两个名字只差一个 `To` 的 `Send*` 迟早调错。
+2. **封包放在 `Socket.Send` 的必经之路上**（例如只暴露 `SendMessage(IMessage)`，内部统一 `Package`），调用方拿不到裸 `byte[]` 的发送权。
+3. **回包出口打日志校验**：打印 `msg.Length`（正文）与 `package.Length`（含头），至少能一眼看出「发的是没头的」。
+4. 客户端 `UnPackage` 对 `msgLength` 做上界校验（例如 `> 10 * 1024 * 1024` 直接判流损坏并重连），不要拿一个随机数去 `new byte[msgLength]`。
+
+---
 
 ## 十、面试延伸
 

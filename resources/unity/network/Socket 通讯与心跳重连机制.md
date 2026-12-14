@@ -3,9 +3,9 @@ title: "Socket 通讯与心跳重连机制"
 type: resource
 tags: [unity, 网络, unity面试, Socket, 心跳, 断线重连]
 created: "2026-10-26"
-updated: "2026-10-27"
+updated: "2026-12-14"
 status: active
-summary: "Socket 从 API 调用到三次握手的完整链路（Accept 为什么返回新 socket）；半开连接为何必须靠应用层心跳（TCP KeepAlive 四个不够用的理由）；心跳的两种设计与参数取值（间隔 / 超时倍数 / NAT 表项约束）；重连的指数退避 + 抖动 + 会话恢复；**未确认请求与幂等重发**（三种可能状态、reqId + 去重表三要点、查询结果 vs 重发、靠业务状态实现幂等的场景区分、按消息类型分流）；Unity 侧的三个实现坑（后台暂停、Timer 线程、包复用）。"
+summary: "Socket 从 API 调用到三次握手的完整链路（Accept 为什么返回新 socket）；半开连接为何必须靠应用层心跳（TCP KeepAlive 四个不够用的理由）；心跳的两种设计与参数取值（间隔 / 超时倍数 / NAT 表项约束）；重连的指数退避 + 抖动 + 会话恢复；**未确认请求与幂等重发**（三种可能状态、reqId + 去重表三要点、查询结果 vs 重发、靠业务状态实现幂等的场景区分、按消息类型分流）；Unity 侧的三个实现坑（后台暂停、Timer 线程、包复用）；2026-12-14 补「在线会话表」——按账号找在线连接（`List` 跨线程无锁 / 未登录 `accountData` 为 null / 同账号多登）、在线推送 + 离线拉取的混合模型、推送时对端离线必须判空。"
 source: "灯皇的网络学习草稿（2026-10-26 修订）+ 项目 DarkGod 服务端实现对照"
 related: ["[[TCP 与 UDP 的区别与游戏选型]]", "[[可靠 UDP 与 KCP 原理]]", "[[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]]"]
 ---
@@ -325,6 +325,53 @@ DarkGod 的服务端与客户端**都没有做应用层心跳**，现状是：
 > 如果要补，我会这么做：客户端每 5 秒发一次心跳，服务端 15 秒没收到就判定离线并清理缓存；客户端连续 2 次没收到 Pong 就触发重连，重连用指数退避加随机抖动，从 1 秒涨到封顶 30 秒，最多 5 次。重连成功后不是简单重连就完事，还要重新鉴权、拉一次全量状态。」
 
 **这段话的说服力不在「我会」，而在「我知道自己缺什么」**——面试官听得出来这是真踩过还是背的。
+
+---
+
+## 六·补、在线会话表：怎么按账号找到「那个人」的连接（2026-12-14 补）
+
+好友申请要实时推给对方，服务端必须先回答一个问题：**账号 → 当前在线连接**。`EmptyServer` 的做法是遍历全局连接列表：
+
+```csharp
+public ClientController GetClientByAccount(string account)
+{
+    for (int i = 0; i < SocketServer.clientLst.Count; i++)
+    {
+        ClientController client = SocketServer.clientLst[i];
+        if (client.accountData.Account == account)   // ⚠️ 三个坑都在这行
+            return client;
+    }
+    return null;
+}
+```
+
+### 6.1 三个并发/边界坑
+
+| 坑 | 后果 | 正解 |
+| --- | --- | --- |
+| `client.accountData` 在登录成功前是 `null` | 只要有「已连接未登录」的客户端排在前面，就 `NullReferenceException`——而异常发生在别人的会话线程里 | `client.accountData?.Account == account` |
+| `SocketServer.clientLst` 是普通 `List<T>`，多连接线程各自 `Add` / `Remove` | 一边遍历一边被别的线程改 → `InvalidOperationException: Collection was modified`，或读到中间状态 | 加锁，或换 `ConcurrentDictionary<string, ClientController>`（键 = account，查找 O(1) 且天然去重） |
+| 同一账号多处登录 | 列表里两条记录同 account，永远只返回第一条，另一条收不到推送 | 登录时踢旧连接（`old.Send(踢下线协议); old.Close()`）或约定后者顶掉前者 |
+
+另外这个方法写成实例方法却不访问 `this`——它查的是全局表，应该是 `SocketServer` 的静态方法；放在 `ClientController` 上会让调用方误以为「只能在某个连接里查」。
+
+### 6.2 在线推送 + 离线拉取：两套路径必须都闭环
+
+好友申请这类「异步送达」的业务，标准做法是两条路：
+
+1. **在线推送**：申请到达时 `GetClientByAccount(target)`，非空就立刻推一条通知给目标连接（`EmptyServer` 的 `OnAddFriend` 就是这么做的：先查 `targetClient != null` 再发）。
+2. **离线拉取**：数据本身已经落库（`state = 0` 待同意），对方上线后主动拉一次全量（`GetAddFriends` 207/107）。
+
+两条路的关系是**推送加速、拉取兜底**——推送丢了（对方刚好在重连、断线瞬间）数据仍在库里，下次登录拉得到。但要注意：
+
+- **推送不是可靠送达**。TCP 只保证「连接没断时按序到达」，不保证「对方在线」「对方已读」。所以业务状态必须落库，不能只靠推。
+- **推送路径上的 `null` 必须判**。`OnAddFriend` 判了 `targetClient != null`，同一天的 `OnAgreeAddFriend` 却直接 `OnSendAgreeAddFriend(tips, target)`——对方离线时 `target` 为 `null`，`SendToClient` 抛 `NullReferenceException`，被该连接的接收线程 `catch` 到后 `client.Close(); clientLst.Remove(this)`——**点「同意」的人自己被踢下线**。异常处理写成「捕获一切并断开连接」时，任何一处空引用都会变成掉线。
+- **不要在会话线程里 `Thread.Sleep` 等对方**。`OnAgreeAddFriend` 里 `SendToClient`（自带 `Thread.Sleep(100)`）后再 `Thread.Sleep(200)` 才去查目标连接——这条连接是一连接一线程，睡 300ms 意味着这个玩家的收包停 300ms；顺序也不该靠睡来保证。
+- **发给两个人的内容要分别构造**。`tips` 是按「同意者视角」算出来的（成功/失败），原样发给对方；且 `result != 2` 时也照发。推送给对端的应该是独立的通知协议，而不是复用请求方的回包。
+
+### 6.3 面试话术
+
+> 「在线状态我维护的是一张 `account → connection` 的会话表，登录成功时登记、断开时移除。跨线程访问要么加锁要么用 `ConcurrentDictionary`，不能用裸 `List` 遍历。离线消息不靠推送保证，推送只是实时提醒，真相在数据库里（状态字段），对方上线后拉一次全量兜底。」
 
 ---
 
