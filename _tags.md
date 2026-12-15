@@ -1,7 +1,7 @@
 ---
 title: Tags Index
 type: index
-updated: "2026-12-09"
+updated: "2026-12-15"
 ---
 
 # Tags Index
@@ -313,6 +313,7 @@ updated: "2026-12-09"
 - [[Socket 通讯与心跳重连机制]] — `Accept` 返回新 socket、半开连接与 KeepAlive 不够用的理由、心跳参数与 NAT 约束、重连退避与抖动
 - [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] — 字节流边界、长度前缀拆包、IO 回调线程与主线程泵、thread-per-client 代价
 - [[Protobuf 序列化 — proto3 语法、线格式与 Unity 接入]] — 协议层序列化：字段号寻址、varint、外层 4 字节分帧与内层长度前缀的两层关系
+- [[逐条拉取与列表复用 — N+1 请求瀑布、模板节点与路由注册]] — N+1 请求与串行瀑布、列表项复用四件套、`Dictionary.Add` 重复 key 抛异常与路由表覆盖
 
 ### 分帧
 - [[TCP 分帧与异步收发 — 粘包处理与 IO 回调线程模型]] — 半包/粘包/零长度即断开；长度前缀发包与累积缓冲区 `while` 拆包；`NoDelay` 治不了粘包
