@@ -300,3 +300,5 @@ TF-IDF weighted (rare tags + content overlap score higher):
 | [[奥赛组队]] | [[小红闯关]] | related |
 
 | [[数对的最大公约数之和]] | [[奥赛组队]] | related |
+
+| [[矩阵快速幂与斐波那契]] | [[动态规划入门]] | related |
