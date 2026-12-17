@@ -1,7 +1,7 @@
 ---
 title: Knowledge Graph
 type: index
-updated: "2026-12-08"
+updated: "2026-12-17"
 ---
 
 # Knowledge Graph
@@ -305,3 +305,7 @@ TF-IDF weighted (rare tags + content overlap score higher):
 
 | [[分数取模与逆元]] | [[矩阵快速幂与斐波那契]] | related |
 | [[分数取模与逆元]] | [[栈的输出序列种数]] | related |
+
+| [[快速幂]] | [[分数取模与逆元]] | related |
+| [[快速幂]] | [[矩阵快速幂与斐波那契]] | related |
+| [[快速幂]] | [[位运算]] | related |
