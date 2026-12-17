@@ -302,3 +302,6 @@ TF-IDF weighted (rare tags + content overlap score higher):
 | [[数对的最大公约数之和]] | [[奥赛组队]] | related |
 
 | [[矩阵快速幂与斐波那契]] | [[动态规划入门]] | related |
+
+| [[分数取模与逆元]] | [[矩阵快速幂与斐波那契]] | related |
+| [[分数取模与逆元]] | [[栈的输出序列种数]] | related |
